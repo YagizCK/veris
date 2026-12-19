@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.git/
+.gitignore
+.env
+.taste-skill/
+client/
+*.json
+veris_pipeline.py
+gemini.py
+test_*.py
+*.log

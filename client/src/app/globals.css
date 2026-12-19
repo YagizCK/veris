@@ -1,0 +1,173 @@
+@import "tailwindcss";
+
+:root {
+  /* Achromatic Ledger — Editorial Light Mode (Blue-Grey Paper Ground) */
+  --ground: #f2f4f7;
+  --surface: #ffffff;
+  --raised: #e8ecf2;
+  --ai-surface: #eef2f8;
+  --ai-accent: #1d5fbf;
+  --ai-border: #cdd9ec;
+  --border: #dfe4ec;
+  --rule: #eaedf2;
+  --control: #cbd2de;
+  --text: #0a0c10;
+  --text-secondary: #374151;
+  --muted: #5c6574;
+  --ink-btn: #14171c;
+  --ink-btn-text: #ffffff;
+
+  /* Trust Status Signals (Strict Colour Budget) */
+  --trust-high-bg: #dcfae5;
+  --trust-high-ink: #064e3b;
+  --trust-high-dot: #16a34a;
+  --trust-high-border: #a7f3c5;
+
+  --trust-medium-bg: #fef3c7;
+  --trust-medium-ink: #78350f;
+  --trust-medium-dot: #d97706;
+  --trust-medium-border: #fde68a;
+
+  --trust-warn-bg: #fee2e2;
+  --trust-warn-ink: #7f1d1d;
+  --trust-warn-dot: #dc2626;
+  --trust-warn-border: #fecaca;
+}
+
+.dark {
+  /* Achromatic Ledger — Calm High-Contrast Dark Mode */
+  --ground: #0d0f12;
+  --surface: #15181d;
+  --raised: #1e232b;
+  --ai-surface: #161d29;
+  --ai-accent: #5b9aff;
+  --ai-border: #25344c;
+  --border: #252a33;
+  --rule: #1e232b;
+  --control: #353c48;
+  --text: #f3f5f8;
+  --text-secondary: #cbd2dc;
+  --muted: #8b95a5;
+  --ink-btn: #f3f5f8;
+  --ink-btn-text: #0d0f12;
+
+  --trust-high-bg: #0c2c1e;
+  --trust-high-ink: #6ee7b7;
+  --trust-high-dot: #34d399;
+  --trust-high-border: #164e35;
+
+  --trust-medium-bg: #32230a;
+  --trust-medium-ink: #fcd34d;
+  --trust-medium-dot: #fbbf24;
+  --trust-medium-border: #553b10;
+
+  --trust-warn-bg: #361316;
+  --trust-warn-ink: #fca5a5;
+  --trust-warn-dot: #f87171;
+  --trust-warn-border: #5c1f25;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--ground);
+  color: var(--text);
+  font-family: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: none;
+}
+
+.font-mono-num {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dikey kaydırmalı akış (Reels / TikTok hissi + bir sonraki kartın ucu görünür) */
+.veris-snap-feed {
+  height: 100dvh;
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+  scroll-padding-top: 60px;
+  scroll-behavior: smooth;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+}
+
+.veris-snap-feed::-webkit-scrollbar {
+  display: none;
+}
+
+.veris-snap-slide {
+  height: calc(100dvh - 138px);
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+/* Sakin özel range sürgüsü (Odak ↔ Keşif) */
+input[type="range"].veris-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].veris-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--control);
+}
+
+input[type="range"].veris-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--text);
+  border: 2px solid var(--surface);
+  margin-top: -5px;
+  transition: transform 0.12s ease;
+}
+
+input[type="range"].veris-slider::-webkit-slider-thumb:active {
+  transform: scale(1.18);
+}
+
+input[type="range"].veris-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--control);
+}
+
+input[type="range"].veris-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--text);
+  border: 2px solid var(--surface);
+}
+
+/* İnce sessiz kaydırma çubuğu */
+.veris-scroll-thin::-webkit-scrollbar {
+  width: 4px;
+}
+
+.veris-scroll-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.veris-scroll-thin::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 9999px;
+}

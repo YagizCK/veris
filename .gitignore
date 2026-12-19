@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Env
+.env
+client/.env.local
+
+# Node / Next.js
+client/node_modules/
+client/.next/
+client/out/
+
+# Debug / Eval outputs
+*.log
+.taste-skill/

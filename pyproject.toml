@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "veris"
+version = "0.1.0"
+description = "VERIS — Verified Event & Relevance Intelligence System"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pipeline*", "backend*", "eval*"]
