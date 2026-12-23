@@ -44,5 +44,5 @@ python -m eval.run_eval --from-json veris_output_debug.json
 ## Dokümanlar
 
 - `VERIS_Proje_Tanitim.pdf` — Çıktıya hazır, ekran görüntülü proje tanıtım raporu (8 sayfa)
-- `VERIS_Proje_Cercevesi.pdf` — Proje çerçevesi, kapsam, iş paketleri ve doğrulama özeti (2 sayfa)
+- `VERIS_Proje_Cercevesi.pdf` — Proje çerçevesi, kapsam, iş paketleri ve doğrulama özeti (3 sayfa)
 - `VERIS_Proje_Sunumu.pdf` — Ders sunumu slaytları (7 slayt)
