@@ -198,7 +198,9 @@ class TrustVerifier:
         self,
         facts: FactSynthesis,
         usable_sources: Sequence[NewsItem],
-        source_index: tuple[list[tuple[str, str, str]], np.ndarray, set[str]] | None = None,
+        source_index: tuple[list[tuple[str, str, str]], np.ndarray, set[str]]
+        | None = None,
+        previous_verification: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         t0 = time.time()
         all_windows, window_embs, all_source_numbers = (
@@ -209,7 +211,29 @@ class TrustVerifier:
         fallback_src = usable_sources[0].source_name
         fallback_url = usable_sources[0].url
 
-        # Tüm başlık ve alt-iddiaları TEK toplu embedding + TEK toplu NLI batch'i ile doğrula
+        # Önceki doğrulamadan birebir değişmeyen başlık/alt-iddia sonuçlarını yeniden kullan
+        cached_atomics: dict[str, dict[str, Any]] = {}
+        if previous_verification:
+            prev_hl = previous_verification.get("headline_check") or {}
+            if prev_hl.get("text") and "entailment" in prev_hl:
+                cached_atomics[prev_hl["text"]] = {
+                    "sub_text": prev_hl["text"],
+                    "matched_source": prev_hl.get("matched_source", fallback_src),
+                    "matched_source_url": prev_hl.get(
+                        "matched_source_url", fallback_url
+                    ),
+                    "best_evidence_text": prev_hl.get("best_evidence_text", ""),
+                    "best_entailment": prev_hl["entailment"],
+                    "effective_contradiction": prev_hl.get(
+                        "effective_contradiction", 0.0
+                    ),
+                }
+            for prev_claim in previous_verification.get("claims") or []:
+                for sub in prev_claim.get("sub_claim_checks") or []:
+                    if sub.get("sub_text"):
+                        cached_atomics[sub["sub_text"]] = sub
+
+        # Yalnızca yeni/değişmiş başlık ve alt-iddiaları TEK toplu embedding + NLI batch'iyle doğrula
         claim_sub_parts_list: list[list[str]] = []
         atomic_texts: list[str] = [facts.headline]
         for claim in facts.claims:
@@ -221,15 +245,24 @@ class TrustVerifier:
             claim_sub_parts_list.append(sub_parts)
             atomic_texts.extend(sub_parts)
 
-        atomic_results: list[dict[str, Any]] = []
-        if all_windows and atomic_texts:
-            q_embs = encode_texts(self.embedder, atomic_texts, is_query=True)
+        uncached_texts: list[str] = []
+        seen_uncached: set[str] = set()
+        for t in atomic_texts:
+            if t not in cached_atomics and t not in seen_uncached:
+                seen_uncached.add(t)
+                uncached_texts.append(t)
+
+        fresh_by_text: dict[str, dict[str, Any]] = {}
+        if all_windows and uncached_texts:
+            q_embs = encode_texts(self.embedder, uncached_texts, is_query=True)
             sims_matrix = window_embs @ q_embs.T  # shape: (n_windows, n_atomics)
             all_pairs: list[tuple[str, str]] = []
             per_atomic_meta: list[tuple[str, np.ndarray, list[int], int, int]] = []
-            for a_idx, text in enumerate(atomic_texts):
+            for a_idx, text in enumerate(uncached_texts):
                 sims = sims_matrix[:, a_idx]
-                top_indices = [int(i) for i in np.argsort(sims)[::-1][:NLI_TOP_K_WINDOWS]]
+                top_indices = [
+                    int(i) for i in np.argsort(sims)[::-1][:NLI_TOP_K_WINDOWS]
+                ]
                 start = len(all_pairs)
                 for wi in top_indices:
                     all_pairs.append((all_windows[wi][2], text))
@@ -238,30 +271,31 @@ class TrustVerifier:
 
             all_probs = self._nli_probs_batch(all_pairs)
             for text, sims, top_indices, start, end in per_atomic_meta:
-                atomic_results.append(
-                    self._score_atomic_from_probs(
-                        text=text,
-                        all_windows=all_windows,
-                        sims=sims,
-                        top_indices=top_indices,
-                        probs_list=all_probs[start:end],
-                        fallback_source=fallback_src,
-                        fallback_source_url=fallback_url,
-                    )
+                fresh_by_text[text] = self._score_atomic_from_probs(
+                    text=text,
+                    all_windows=all_windows,
+                    sims=sims,
+                    top_indices=top_indices,
+                    probs_list=all_probs[start:end],
+                    fallback_source=fallback_src,
+                    fallback_source_url=fallback_url,
                 )
-        else:
-            for text in atomic_texts:
-                atomic_results.append(
-                    self._score_atomic_from_probs(
-                        text=text,
-                        all_windows=all_windows,
-                        sims=np.array([]),
-                        top_indices=[],
-                        probs_list=[],
-                        fallback_source=fallback_src,
-                        fallback_source_url=fallback_url,
-                    )
+        elif uncached_texts:
+            for text in uncached_texts:
+                fresh_by_text[text] = self._score_atomic_from_probs(
+                    text=text,
+                    all_windows=all_windows,
+                    sims=np.array([]),
+                    top_indices=[],
+                    probs_list=[],
+                    fallback_source=fallback_src,
+                    fallback_source_url=fallback_url,
                 )
+
+        atomic_results: list[dict[str, Any]] = [
+            cached_atomics[t] if t in cached_atomics else fresh_by_text[t]
+            for t in atomic_texts
+        ]
 
         # 1) Başlık doğrulaması
         hl_res = atomic_results[0]

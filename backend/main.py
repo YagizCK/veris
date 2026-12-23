@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+import uuid
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.api.admin import admin_router
-from backend.api.routes import router as api_router
+from backend.api.routes import (
+    is_pipeline_running,
+    router as api_router,
+    run_local_bg_pipeline,
+)
 from backend.config import get_settings
-from backend.database import AsyncSessionLocal
+from backend.database import AsyncSessionLocal, init_db
 from backend.seed import ensure_default_seed
 
 logging.basicConfig(
@@ -21,10 +27,35 @@ logging.basicConfig(
 )
 logger = logging.getLogger("veris.api")
 
+AUTO_PIPELINE_INTERVAL_SEC = 3600
+
+
+async def _auto_pipeline_loop() -> None:
+    """Sunucu açılışında ve saatte bir yeni haberleri arka planda işler."""
+    settings = get_settings()
+    mode = "startup"
+    while True:
+        try:
+            if not is_pipeline_running():
+                job_id = f"{mode}-{uuid.uuid4().hex[:8]}"
+                await run_local_bg_pipeline(
+                    job_id,
+                    settings.pipeline_max_synthesize_per_run,
+                    mode=mode,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Otomatik pipeline döngüsünde hata oluştu")
+        mode = "hourly"
+        await asyncio.sleep(AUTO_PIPELINE_INTERVAL_SEC)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    bg_task: asyncio.Task[None] | None = None
     try:
+        await init_db()
         async with AsyncSessionLocal() as session:
             _, created_sources = await ensure_default_seed(
                 session, compute_embedding=False
@@ -33,15 +64,22 @@ async def lifespan(app: FastAPI):
                 "VERIS API başlatıldı (yeni eklenen varsayılan kaynak: %s).",
                 created_sources,
             )
+        bg_task = asyncio.create_task(_auto_pipeline_loop())
     except (SQLAlchemyError, OSError) as e:
         logger.warning("Başlangıç seed kontrolü atlandı (DB hazır olmayabilir): %s", e)
-    yield
+    try:
+        yield
+    finally:
+        if bg_task is not None:
+            bg_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await bg_task
 
 
 settings = get_settings()
 
 app = FastAPI(
-    title="VERIS — Verified Event & Relevance Intelligence System",
+    title="VERIS — Doğrulanmış Haber ve İlgi Akışı Sistemi",
     version="0.1.0",
     lifespan=lifespan,
 )

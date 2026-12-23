@@ -2,16 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Save } from "lucide-react";
-import {
-  fetchPipelineStatus,
-  fetchProfile,
-  triggerPipelineRun,
-  updateProfile,
-} from "@/lib/api";
+import { fetchPipelineStatus, fetchProfile, triggerPipelineRun, updateProfile } from "@/lib/api";
 import type { PipelineStatus, ProfileData } from "@/lib/types";
 
 interface ProfileTabProps {
-  onProfileSaved: (newFocusRatio: number) => void;
+  onProfileSaved: () => void;
   onPipelineStarted?: () => void;
   onPipelineProgress?: () => void;
   onPipelineCompleted: () => void;
@@ -27,27 +22,20 @@ export function ProfileTab({
 }: ProfileTabProps) {
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [focusProfile, setFocusProfile] = useState("");
-  const [focusRatio, setFocusRatio] = useState(0.8);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(
-    null
-  );
+  const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
   const [triggering, setTriggering] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     try {
-      const [prof, pStatus] = await Promise.all([
-        fetchProfile(),
-        fetchPipelineStatus().catch(() => null),
-      ]);
+      const [prof, pStatus] = await Promise.all([fetchProfile(), fetchPipelineStatus().catch(() => null)]);
       setProfile(prof);
       setFocusProfile(prof.focus_profile);
-      setFocusRatio(prof.focus_ratio);
       if (pStatus) setPipelineStatus(pStatus);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Ayarlar yüklenemedi.";
@@ -63,18 +51,12 @@ export function ProfileTab({
   }, [loadData]);
 
   useEffect(() => {
-    if (
-      !pipelineStatus ||
-      (pipelineStatus.status !== "running" && pipelineStatus.status !== "queued")
-    ) {
+    if (!pipelineStatus || (pipelineStatus.status !== "running" && pipelineStatus.status !== "queued")) {
       return;
     }
     const timer = setInterval(async () => {
       try {
-        const [next, refreshed] = await Promise.all([
-          fetchPipelineStatus(),
-          fetchProfile().catch(() => null),
-        ]);
+        const [next, refreshed] = await Promise.all([fetchPipelineStatus(), fetchProfile().catch(() => null)]);
         setPipelineStatus(next);
         if (refreshed) setProfile(refreshed);
         onPipelineProgress?.();
@@ -99,10 +81,9 @@ export function ProfileTab({
     try {
       const updated = await updateProfile({
         focus_profile: focusProfile.trim(),
-        focus_ratio: focusRatio,
       });
       setProfile(updated);
-      onProfileSaved(updated.focus_ratio);
+      onProfileSaved();
       onToast("Odak profili kaydedildi.");
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Kaydedilemedi.");
@@ -125,10 +106,7 @@ export function ProfileTab({
     }
   }
 
-  const isPipelineBusy =
-    triggering ||
-    pipelineStatus?.status === "running" ||
-    pipelineStatus?.status === "queued";
+  const isPipelineBusy = triggering || pipelineStatus?.status === "running" || pipelineStatus?.status === "queued";
 
   if (loading) {
     return (
@@ -193,9 +171,7 @@ export function ProfileTab({
           borderColor: "var(--border)",
         }}
       >
-        <h1 className="text-[20px] font-semibold tracking-[-0.015em]">
-          Odak Profili
-        </h1>
+        <h1 className="text-[20px] font-semibold tracking-[-0.015em]">Odak Profili</h1>
         <p className="mt-1 text-[13px]" style={{ color: "var(--muted)" }}>
           Hangi konuları takip etmek istediğini kısaca yaz.
         </p>
@@ -208,7 +184,7 @@ export function ProfileTab({
           minLength={3}
           value={focusProfile}
           onChange={(e) => setFocusProfile(e.target.value)}
-          placeholder="Örn: Yapay zeka modelleri, açık kaynak yazılımlar, donanım ve geliştirici araçları..."
+          placeholder="Örn: Dünya gündemi, ekonomi, bilim ve uzay, tarih, sinema, sağlık..."
           className="mt-3 w-full resize-none rounded-lg border px-3.5 py-2.5 text-[14px] leading-relaxed outline-none"
           style={{
             backgroundColor: "var(--ground)",
@@ -216,23 +192,6 @@ export function ProfileTab({
             color: "var(--text)",
           }}
         />
-
-        <div className="mt-4">
-          <div className="mb-1.5 flex items-center justify-between text-[13px]">
-            <span style={{ color: "var(--muted)" }}>Keşif</span>
-            <span className="font-medium">Odak</span>
-          </div>
-          <input
-            type="range"
-            aria-label="Odak ve Keşif oranı"
-            min={0.5}
-            max={1.0}
-            step={0.05}
-            value={focusRatio}
-            onChange={(e) => setFocusRatio(parseFloat(e.target.value))}
-            className="veris-slider w-full"
-          />
-        </div>
 
         <div className="mt-4 flex justify-end">
           <button
@@ -262,10 +221,7 @@ export function ProfileTab({
           <div>
             <h2 className="text-[16px] font-semibold">Akış Güncelleme</h2>
             {profile && (
-              <p
-                className="tabular-nums mt-0.5 text-[13px]"
-                style={{ color: "var(--muted)" }}
-              >
+              <p className="tabular-nums mt-0.5 text-[13px]" style={{ color: "var(--muted)" }}>
                 {profile.stats.synthesized_cards} kart hazır
               </p>
             )}
@@ -280,9 +236,7 @@ export function ProfileTab({
               color: "var(--ink-btn-text)",
             }}
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isPipelineBusy ? "animate-spin" : ""}`}
-            />
+            <RefreshCw className={`h-3.5 w-3.5 ${isPipelineBusy ? "animate-spin" : ""}`} />
             {isPipelineBusy ? "Taranıyor..." : "Şimdi Güncelle"}
           </button>
         </div>

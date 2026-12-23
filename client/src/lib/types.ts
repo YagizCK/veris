@@ -1,12 +1,5 @@
 export type InteractionAction =
-  | "save"
-  | "like"
-  | "open_source"
-  | "long_read"
-  | "swipe_skip"
-  | "show_less"
-  | "unsave"
-  | "unlike";
+  "save" | "like" | "open_source" | "long_read" | "swipe_skip" | "show_less" | "unsave" | "unlike";
 
 export interface ClaimItem {
   id: number;
@@ -30,18 +23,17 @@ export interface FeedCard {
   source_count: number;
   claims: ClaimItem[];
   sources: SourceItem[];
-  deep_dive_text: string | null;
   is_liked: boolean;
   is_saved: boolean;
 }
 
 export interface FeedResponse {
   cards: FeedCard[];
-  focus_ratio: number;
   total_unseen: number;
   total_synthesized: number;
   refill_triggered?: boolean;
   pipeline_running?: boolean;
+  no_more_news?: boolean;
 }
 
 export interface SavedResponse {
@@ -54,7 +46,6 @@ export interface ProfileData {
   user_id: number;
   onboarded: boolean;
   focus_profile: string;
-  focus_ratio: number;
   stats: {
     synthesized_cards: number;
     interactions: number;

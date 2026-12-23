@@ -2,34 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
 
-const API_INTERNAL_URL = (
-  process.env.API_INTERNAL_URL || "http://127.0.0.1:8000"
-).replace(/\/$/, "");
+const API_INTERNAL_URL = (process.env.API_INTERNAL_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 
-async function proxyRequest(
-  req: NextRequest,
-  context: { params: Promise<{ path: string[] }> }
-): Promise<NextResponse> {
+async function proxyRequest(req: NextRequest, context: { params: Promise<{ path: string[] }> }): Promise<NextResponse> {
   const { path } = await context.params;
   const search = req.nextUrl.search || "";
   const targetUrl = `${API_INTERNAL_URL}/api/${path.join("/")}${search}`;
 
   const forwardHeaders = new Headers();
-  const passthrough = [
-    "content-type",
-    "accept",
-    "x-device-id",
-    "x-forwarded-for",
-    "x-real-ip",
-    "cookie",
-  ];
+  const passthrough = ["content-type", "accept", "x-device-id", "cookie"];
   for (const name of passthrough) {
     const val = req.headers.get(name);
     if (val) forwardHeaders.set(name, val);
-  }
-  const origHost = req.headers.get("x-forwarded-host") || req.headers.get("host");
-  if (origHost) {
-    forwardHeaders.set("x-original-host", origHost);
   }
 
   const method = req.method.toUpperCase();

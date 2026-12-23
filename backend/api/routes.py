@@ -1,15 +1,15 @@
-"""VERIS FastAPI genel istemci uç noktaları (cihaz bazlı oturum + rate limit)."""
+"""VERIS FastAPI genel istemci uç noktaları (cihaz bazlı oturum)."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from arq.connections import ArqRedis, RedisSettings, create_pool
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from redis.exceptions import RedisError
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,10 +23,7 @@ from backend.models import (
     UserInteractionModel,
     UserModel,
 )
-from backend.rate_limit import enforce_rate_limit
 from backend.schemas import (
-    DeepDiveRequest,
-    DeepDiveResponse,
     FeedbackReportRequest,
     FeedbackReportResponse,
     FeedResponse,
@@ -40,19 +37,14 @@ from backend.schemas import (
 )
 from backend.seed import get_or_create_device_user
 from backend.services.feed_service import (
-    generate_or_get_deep_dive,
     get_ranked_feed,
-    is_cluster_trust_eligible,
     search_saved_cards,
+    trust_eligible_sql_condition,
 )
 from backend.services.interaction_service import record_user_interaction
-from backend.worker import (
-    _execute_pipeline_with_status,
-    get_pipeline_status,
-    set_pipeline_status,
-)
+from backend.services.pipeline_runner import run_incremental_pipeline
 from pipeline.models_cache import get_embedder
-from pipeline.ranking import build_user_profile_vector, clamp_focus_ratio
+from pipeline.ranking import build_user_profile_vector, expand_profile_texts
 
 router = APIRouter(prefix="/api", tags=["veris"])
 logger = logging.getLogger("veris.routes")
@@ -60,17 +52,18 @@ logger = logging.getLogger("veris.routes")
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 
 _local_pipeline_status: dict[str, Any] = {"status": "idle"}
-
-AUTO_REFILL_COOLDOWN_KEY = "veris:pipeline:auto_refill_cooldown"
+_auto_refill_until: float = 0.0
+_no_more_news: bool = False
 AUTO_REFILL_COOLDOWN_SEC = 90
+_embedding_in_flight: set[int] = set()
 
 
-async def get_redis_pool() -> ArqRedis | None:
-    settings = get_settings()
-    try:
-        return await create_pool(RedisSettings.from_dsn(settings.redis_url))
-    except (RedisError, OSError, TimeoutError):
-        return None
+def get_local_pipeline_status() -> dict[str, Any]:
+    return dict(_local_pipeline_status)
+
+
+def is_pipeline_running() -> bool:
+    return _local_pipeline_status.get("status") in ("running", "queued")
 
 
 async def get_current_user(request: Request, db: DbSession) -> UserModel:
@@ -84,65 +77,111 @@ CurrentUser = Annotated[UserModel, Depends(get_current_user)]
 
 
 async def _compute_and_save_user_embedding_bg(user_id: int) -> None:
-    """Profil vektörünü HTTP isteğini bloklamadan arka planda hesaplar."""
+    """Profil vektörünü DB bağlantısını tutmadan ve tekrarlı çalıştırmadan arka planda hesaplar."""
+    if user_id in _embedding_in_flight:
+        return
+    _embedding_in_flight.add(user_id)
     try:
+        async with AsyncSessionLocal() as session:
+            profile_text = (
+                await session.execute(
+                    select(UserModel.focus_profile_tr).where(UserModel.id == user_id)
+                )
+            ).scalar_one_or_none()
+        if not profile_text or not profile_text.strip():
+            return
+
+        def _encode() -> list[float]:
+            embedder = get_embedder()
+            expanded = expand_profile_texts(profile_text)
+            vec = build_user_profile_vector(embedder, expanded)
+            return [float(x) for x in vec.tolist()]
+
+        emb = await asyncio.to_thread(_encode)
+
         async with AsyncSessionLocal() as session:
             user = (
                 await session.execute(select(UserModel).where(UserModel.id == user_id))
             ).scalar_one_or_none()
             if user is None:
                 return
-            texts = [
-                t
-                for t in (user.focus_profile_tr, user.focus_profile_en)
-                if t and t.strip()
-            ]
-            if not texts:
-                return
-
-            def _encode() -> list[float]:
-                embedder = get_embedder()
-                vec = build_user_profile_vector(embedder, texts)
-                return [float(x) for x in vec.tolist()]
-
-            emb = await asyncio.to_thread(_encode)
             user.profile_embedding = emb
             await session.commit()
     except (SQLAlchemyError, OSError, RuntimeError, ValueError) as e:
         logger.warning("Arka plan profil vektörü hesaplanamadı: %s", e)
+    finally:
+        _embedding_in_flight.discard(user_id)
 
 
 async def run_local_bg_pipeline(
-    job_id: str, max_synthesize: int | None
+    job_id: str, max_synthesize: int | None, mode: str = "background_task"
 ) -> None:
-    global _local_pipeline_status
-    redis = await get_redis_pool()
-    try:
-        result = await _execute_pipeline_with_status(
-            redis=redis,
-            job_id=job_id,
-            mode="background_task",
-            max_synthesize=max_synthesize,
-        )
+    global _local_pipeline_status, _no_more_news, _auto_refill_until
+    base_state: dict[str, Any] = {
+        "status": "running",
+        "job_id": job_id,
+        "mode": mode,
+        "started_at": datetime.now(UTC).isoformat(),
+        "finished_at": None,
+        "message": "Güncelleme başlatıldı...",
+        "result": None,
+        "error": None,
+    }
+    _local_pipeline_status = base_state
+    _no_more_news = False
+
+    async def on_progress(info: dict[str, Any]) -> None:
+        global _local_pipeline_status
         _local_pipeline_status = {
+            **base_state,
+            "message": info.get("message", base_state["message"]),
+        }
+
+    try:
+        result = await run_incremental_pipeline(
+            max_synthesize=max_synthesize, progress_cb=on_progress
+        )
+        pending_left = int(result.get("pending_clusters_remaining", 0))
+        got_new = int(result.get("fetched_new_items", 0)) > 0
+        made_cards = int(result.get("synthesized_cards_this_run", 0)) > 0
+        quota_hit = bool(result.get("quota_exhausted", False))
+        unreachable = bool(result.get("llm_unreachable", False))
+        if quota_hit:
+            retry_sec = float(result.get("quota_retry_after_sec") or 3600.0)
+            _auto_refill_until = time.monotonic() + max(3600.0, min(86400.0, retry_sec))
+            _no_more_news = False
+            msg = "LLM kotası doldu; kota yenilenince otomatik tekrar denenecek."
+        elif unreachable:
+            _auto_refill_until = time.monotonic() + 300.0
+            _no_more_news = False
+            msg = "LLM sunucusuna bağlanılamadı; sunucu açılınca otomatik tekrar denenecek."
+        else:
+            _no_more_news = not got_new and not made_cards and pending_left == 0
+            msg = (
+                f"{result['synthesized_cards_this_run']} yeni haber eklendi."
+                if made_cards
+                else (
+                    "Yeni haberler hazırlanmaya devam ediyor..."
+                    if pending_left > 0
+                    else "Şu an yeni haber yok."
+                )
+            )
+        _local_pipeline_status = {
+            **base_state,
             "status": "completed",
-            "job_id": job_id,
-            "mode": "background_task",
-            "message": "Akış güncellendi.",
+            "finished_at": datetime.now(UTC).isoformat(),
+            "message": msg,
             "result": result,
         }
-    except (SQLAlchemyError, RedisError, OSError, RuntimeError, ValueError) as e:
-        logger.exception("Yerel arka plan boru hattı hata verdi")
+    except Exception as e:
+        logger.exception("Arka plan boru hattı hata verdi")
         _local_pipeline_status = {
+            **base_state,
             "status": "failed",
-            "job_id": job_id,
-            "mode": "background_task",
+            "finished_at": datetime.now(UTC).isoformat(),
             "message": "Güncelleme sırasında bir sorun oluştu.",
             "error": str(e),
         }
-    finally:
-        if redis is not None:
-            await redis.aclose()
 
 
 async def enqueue_or_run_pipeline(
@@ -150,66 +189,41 @@ async def enqueue_or_run_pipeline(
     max_synthesize: int | None = None,
     mode_label: str = "manual",
 ) -> PipelineStatusResponse:
-    global _local_pipeline_status
+    global _local_pipeline_status, _no_more_news
     settings = get_settings()
     target_max = max_synthesize or settings.pipeline_max_synthesize_per_run
-    redis = await get_redis_pool()
-    try:
-        current = await get_pipeline_status(redis) if redis else _local_pipeline_status
-        if current.get("status") in ("running", "queued"):
-            return PipelineStatusResponse(**current)
+    if is_pipeline_running():
+        return PipelineStatusResponse(**_local_pipeline_status)
 
-        if redis is not None and (
-            await redis.exists("arq:queue:health-check")
-            or await redis.exists("arq:health-check")
-        ):
-            job = await redis.enqueue_job(
-                "run_pipeline_job", max_synthesize=target_max
-            )
-            job_id = job.job_id if job else f"arq-{uuid.uuid4().hex[:8]}"
-            queued_state = {
-                "status": "queued",
-                "job_id": job_id,
-                "mode": mode_label,
-                "message": "Yeni haberler hazırlanıyor...",
-            }
-            await set_pipeline_status(redis, queued_state)
-            return PipelineStatusResponse(**queued_state)
+    if mode_label in ("manual", "admin"):
+        _no_more_news = False
 
-        job_id = f"bg-{uuid.uuid4().hex[:8]}"
-        queued_state = {
-            "status": "queued",
-            "job_id": job_id,
-            "mode": mode_label,
-            "message": "Yeni haberler hazırlanıyor...",
-        }
-        _local_pipeline_status = queued_state
-        if redis is not None:
-            await set_pipeline_status(redis, queued_state)
-        background_tasks.add_task(run_local_bg_pipeline, job_id, target_max)
-        return PipelineStatusResponse(**queued_state)
-    finally:
-        if redis is not None:
-            await redis.aclose()
+    job_id = f"bg-{uuid.uuid4().hex[:8]}"
+    queued_state = {
+        "status": "queued",
+        "job_id": job_id,
+        "mode": mode_label,
+        "message": "Yeni haberler hazırlanıyor...",
+    }
+    _local_pipeline_status = queued_state
+    background_tasks.add_task(run_local_bg_pipeline, job_id, target_max, mode_label)
+    return PipelineStatusResponse(**queued_state)
 
 
 async def _maybe_trigger_auto_refill(
     background_tasks: BackgroundTasks,
 ) -> tuple[bool, bool]:
+    global _auto_refill_until
     settings = get_settings()
-    redis = await get_redis_pool()
-    try:
-        current = await get_pipeline_status(redis) if redis else _local_pipeline_status
-        if current.get("status") in ("running", "queued"):
-            return False, True
+    if is_pipeline_running():
+        return False, True
+    if _no_more_news:
+        return False, False
 
-        if redis is not None:
-            if await redis.exists(AUTO_REFILL_COOLDOWN_KEY):
-                return False, False
-            await redis.set(AUTO_REFILL_COOLDOWN_KEY, "1", ex=AUTO_REFILL_COOLDOWN_SEC)
-    finally:
-        if redis is not None:
-            await redis.aclose()
+    now = time.monotonic()
+    if now < _auto_refill_until:
+        return False, False
+    _auto_refill_until = now + AUTO_REFILL_COOLDOWN_SEC
 
     await enqueue_or_run_pipeline(
         background_tasks,
@@ -223,8 +237,6 @@ async def _maybe_trigger_auto_refill(
 async def health_check(db: DbSession) -> dict[str, Any]:
     db_ok = False
     pgvector_ok = False
-    redis_ok = False
-    worker_alive = False
 
     try:
         await db.execute(text("SELECT 1"))
@@ -238,39 +250,22 @@ async def health_check(db: DbSession) -> dict[str, Any]:
     except (SQLAlchemyError, OSError):
         db_ok = False
 
-    redis = await get_redis_pool()
-    if redis is not None:
-        try:
-            await redis.ping()
-            redis_ok = True
-            worker_alive = bool(
-                await redis.exists("arq:queue:health-check")
-                or await redis.exists("arq:health-check")
-            )
-        finally:
-            await redis.aclose()
-
     return {
         "status": "ok" if (db_ok and pgvector_ok) else "degraded",
         "postgres": db_ok,
         "pgvector": pgvector_ok,
-        "redis": redis_ok,
-        "arq_worker_active": worker_alive,
     }
 
 
 @router.get("/feed", response_model=FeedResponse)
 async def get_feed(
-    request: Request,
     background_tasks: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
     limit: int = Query(default=50, ge=1, le=100),
-    focus_ratio: float | None = Query(default=None, ge=0.5, le=1.0),
     include_seen: bool = Query(default=False),
     exclude_ids: str | None = Query(default=None),
 ) -> FeedResponse:
-    await enforce_rate_limit(request, "feed", limit=120, window_sec=60)
     settings = get_settings()
 
     if (
@@ -291,7 +286,6 @@ async def get_feed(
         session=db,
         user=user,
         limit=limit,
-        focus_ratio=focus_ratio,
         exclude_ids=parsed_excludes,
         include_seen=include_seen,
     )
@@ -306,54 +300,18 @@ async def get_feed(
         feed.refill_triggered = triggered
         feed.pipeline_running = running
     else:
-        redis = await get_redis_pool()
-        try:
-            st = await get_pipeline_status(redis) if redis else _local_pipeline_status
-            feed.pipeline_running = st.get("status") in ("running", "queued")
-        finally:
-            if redis is not None:
-                await redis.aclose()
+        feed.pipeline_running = is_pipeline_running()
+    feed.no_more_news = _no_more_news and not feed.pipeline_running
 
     return feed
-
-
-@router.post("/cards/{cluster_id}/deep-dive", response_model=DeepDiveResponse)
-async def create_or_get_deep_dive(
-    cluster_id: int,
-    request: Request,
-    user: CurrentUser,
-    db: DbSession,
-    body: DeepDiveRequest | None = None,
-) -> DeepDiveResponse:
-    await enforce_rate_limit(request, "deep_dive", limit=15, window_sec=300)
-    force = body.force if body else False
-    try:
-        deep_dive_text, cached = await generate_or_get_deep_dive(
-            session=db, user=user, cluster_id=cluster_id, force=force
-        )
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail="İçerik bulunamadı.") from e
-    except Exception as e:
-        logger.warning("Derinleştirme üretilemedi (küme %s): %s", cluster_id, e)
-        raise HTTPException(
-            status_code=502, detail="Derinleştirme şu an oluşturulamadı."
-        ) from e
-
-    return DeepDiveResponse(
-        cluster_id=cluster_id,
-        deep_dive_text=deep_dive_text,
-        cached=cached,
-    )
 
 
 @router.post("/interactions", response_model=InteractionResponse)
 async def post_interaction(
     body: InteractionCreateRequest,
-    request: Request,
     user: CurrentUser,
     db: DbSession,
 ) -> InteractionResponse:
-    await enforce_rate_limit(request, "interactions", limit=180, window_sec=60)
     try:
         interaction, weight, profile_updated = await record_user_interaction(
             session=db,
@@ -378,13 +336,11 @@ async def post_interaction(
 
 @router.get("/saved", response_model=SavedResponse)
 async def get_saved_cards(
-    request: Request,
     user: CurrentUser,
     db: DbSession,
     q: str = Query(default="", max_length=300),
     limit: int = Query(default=30, ge=1, le=100),
 ) -> SavedResponse:
-    await enforce_rate_limit(request, "saved", limit=90, window_sec=60)
     return await search_saved_cards(session=db, user=user, query=q, limit=limit)
 
 
@@ -392,11 +348,9 @@ async def get_saved_cards(
 async def report_card(
     cluster_id: int,
     body: FeedbackReportRequest,
-    request: Request,
     user: CurrentUser,
     db: DbSession,
 ) -> FeedbackReportResponse:
-    await enforce_rate_limit(request, "report", limit=10, window_sec=600)
     cluster = (
         await db.execute(
             select(EventClusterModel).where(EventClusterModel.id == cluster_id)
@@ -439,12 +393,13 @@ async def report_card(
 
 
 async def _serialize_profile(db: AsyncSession, user: UserModel) -> ProfileOut:
-    all_synth = (
+    eligible_count = (
         await db.execute(
-            select(EventClusterModel).where(EventClusterModel.headline.is_not(None))
+            select(func.count(EventClusterModel.id)).where(
+                trust_eligible_sql_condition()
+            )
         )
-    ).scalars().all()
-    eligible_count = sum(1 for c in all_synth if is_cluster_trust_eligible(c))
+    ).scalar_one()
     total_interactions = (
         await db.execute(
             select(func.count(UserInteractionModel.id)).where(
@@ -457,7 +412,6 @@ async def _serialize_profile(db: AsyncSession, user: UserModel) -> ProfileOut:
         user_id=user.id,
         onboarded=bool(user.onboarded),
         focus_profile=user.focus_profile_tr,
-        focus_ratio=round(float(user.focus_ratio), 2),
         stats={
             "synthesized_cards": int(eligible_count),
             "interactions": int(total_interactions),
@@ -467,23 +421,18 @@ async def _serialize_profile(db: AsyncSession, user: UserModel) -> ProfileOut:
 
 @router.get("/profile", response_model=ProfileOut)
 async def get_profile(
-    request: Request,
     user: CurrentUser,
     db: DbSession,
 ) -> ProfileOut:
-    await enforce_rate_limit(request, "profile_get", limit=120, window_sec=60)
     return await _serialize_profile(db, user)
 
 
 @router.put("/profile", response_model=ProfileOut)
 async def update_profile(
     body: ProfileUpdateRequest,
-    request: Request,
-    background_tasks: BackgroundTasks,
     user: CurrentUser,
     db: DbSession,
 ) -> ProfileOut:
-    await enforce_rate_limit(request, "profile_put", limit=20, window_sec=300)
     profile_text_changed = False
 
     if body.focus_profile is not None:
@@ -491,32 +440,28 @@ async def update_profile(
         if cleaned:
             if cleaned != user.focus_profile_tr:
                 user.focus_profile_tr = cleaned
-                user.focus_profile_en = ""
+                user.profile_embedding = None
                 profile_text_changed = True
             user.onboarded = True
-
-    if body.focus_ratio is not None:
-        user.focus_ratio = clamp_focus_ratio(body.focus_ratio)
 
     await db.commit()
     await db.refresh(user)
 
     settings = get_settings()
     if settings.enable_clustering and (
-        profile_text_changed or (user.focus_profile_tr and user.profile_embedding is None)
+        profile_text_changed
+        or (user.focus_profile_tr and user.profile_embedding is None)
     ):
-        background_tasks.add_task(_compute_and_save_user_embedding_bg, user.id)
+        await _compute_and_save_user_embedding_bg(user.id)
 
     return await _serialize_profile(db, user)
 
 
 @router.post("/pipeline/run", response_model=PipelineStatusResponse)
 async def trigger_pipeline_run(
-    request: Request,
     background_tasks: BackgroundTasks,
     body: PipelineRunRequest | None = None,
 ) -> PipelineStatusResponse:
-    await enforce_rate_limit(request, "pipeline_run", limit=3, window_sec=300)
     max_synth = body.max_synthesize if body else None
     return await enqueue_or_run_pipeline(
         background_tasks, max_synthesize=max_synth, mode_label="manual"
@@ -524,14 +469,5 @@ async def trigger_pipeline_run(
 
 
 @router.get("/pipeline/status", response_model=PipelineStatusResponse)
-async def get_pipeline_run_status(request: Request) -> PipelineStatusResponse:
-    await enforce_rate_limit(request, "pipeline_status", limit=120, window_sec=60)
-    redis = await get_redis_pool()
-    try:
-        if redis is not None:
-            data = await get_pipeline_status(redis)
-            return PipelineStatusResponse(**data)
-        return PipelineStatusResponse(**_local_pipeline_status)
-    finally:
-        if redis is not None:
-            await redis.aclose()
+async def get_pipeline_run_status() -> PipelineStatusResponse:
+    return PipelineStatusResponse(**_local_pipeline_status)

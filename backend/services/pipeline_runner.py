@@ -4,13 +4,12 @@ Veritabanı destekli artımlı boru hattı çalıştırıcısı:
 2. BGE-M3 embedding + pgvector üzerinden YALNIZCA son 72 saatteki aktif kümelerle
    (top-10 aday) Complete-Linkage + Varlık Kapısı + Zaman Bozunumu artımlı eşleştirme
 3. Ortak katman sentezi (headline + maks 4 atomik claim) + mDeBERTa NLI doğrulama
-   + 1 tekrar haklı otomatik düzeltme + `fts_vector` (tsvector) güncellemesi
+   + 1 tekrar haklı otomatik düzeltme
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import threading
@@ -21,8 +20,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import numpy as np
-from redis.asyncio import from_url as redis_from_url
-from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -43,10 +40,10 @@ from pipeline.clustering import (
 )
 from pipeline.config import (
     ACTIVE_CLUSTER_WINDOW_HOURS,
-    EMBEDDING_DIM,
     INCREMENTAL_TOP_K_CANDIDATES,
 )
 from pipeline.ingestion import enrich_items_texts, fetch_items_from_sources
+from pipeline.llm import _extract_retry_after_seconds, _is_non_retryable_quota_error
 from pipeline.models_cache import get_embedder, get_verifier
 from pipeline.schemas import EventCluster, NewsItem, SourceSpec
 from pipeline.synthesis import repair_failed_synthesis, synthesize_facts
@@ -54,18 +51,42 @@ from pipeline.utils import create_llm_client
 
 logger = logging.getLogger("veris.pipeline_runner")
 
-SOURCE_HEALTH_KEY = "veris:pipeline:source_health"
+
+def _is_connection_error(exc: Exception) -> bool:
+    """Yerel veya uzak LLM sunucusuna bağlantı kurulamadığında True döner."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        name = type(cur).__name__.lower()
+        msg = str(cur).lower()
+        if (
+            "connectionerror" in name
+            or "connecterror" in name
+            or "connection refused" in msg
+            or "failed to establish a new connection" in msg
+        ):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]] | None
 _verifier_infer_lock = threading.Lock()
+_source_health: dict[str, dict[str, Any]] = {}
+
+
+def get_source_health() -> dict[str, dict[str, Any]]:
+    return dict(_source_health)
 
 
 async def _save_source_health(feed_stats: list[dict[str, Any]]) -> None:
     if not feed_stats:
         return
-    settings = get_settings()
     checked_at = datetime.now(UTC).isoformat()
-    payload = {
-        str(entry.get("feed_url") or entry.get("source_name") or ""): {
+    _source_health.clear()
+    for entry in feed_stats:
+        key = str(entry.get("feed_url") or entry.get("source_name") or "")
+        _source_health[key] = {
             "source_name": entry.get("source_name"),
             "http_status": entry.get("http_status"),
             "elapsed_sec": entry.get("elapsed_sec"),
@@ -74,20 +95,6 @@ async def _save_source_health(feed_stats: list[dict[str, Any]]) -> None:
             "error": entry.get("error"),
             "checked_at": checked_at,
         }
-        for entry in feed_stats
-    }
-    try:
-        r = redis_from_url(settings.redis_url, decode_responses=True)
-        try:
-            await r.set(
-                SOURCE_HEALTH_KEY,
-                json.dumps(payload, ensure_ascii=False),
-                ex=7 * 86400,
-            )
-        finally:
-            await r.aclose()
-    except (RedisError, OSError, TypeError) as e:
-        logger.debug("Kaynak sağlık bilgisi Redis'e yazılamadı: %s", e)
 
 
 @dataclass
@@ -119,20 +126,6 @@ def _orm_item_to_news_item(item: RawItemModel, source_name: str) -> NewsItem:
     )
 
 
-async def _update_cluster_fts(
-    session: AsyncSession, cluster_id: int, fts_text: str
-) -> None:
-    """PostgreSQL yerleşik tsvector (turkish + simple) alanını günceller."""
-    combined_vector = func.to_tsvector("turkish", fts_text).op("||")(
-        func.to_tsvector("simple", fts_text)
-    )
-    await session.execute(
-        update(EventClusterModel)
-        .where(EventClusterModel.id == cluster_id)
-        .values(fts_vector=combined_vector)
-    )
-
-
 async def _fetch_active_cluster_candidates(
     session: AsyncSession,
     item_embedding: list[float],
@@ -142,7 +135,10 @@ async def _fetch_active_cluster_candidates(
     """pgvector HNSW cosine mesafesiyle son 72 saatteki en yakın top-10 kümeyi getirir."""
     stmt = (
         select(EventClusterModel)
-        .where(EventClusterModel.latest_at >= cutoff_dt)
+        .where(
+            EventClusterModel.latest_at >= cutoff_dt,
+            EventClusterModel.centroid.is_not(None),
+        )
         .options(
             selectinload(EventClusterModel.raw_items).selectinload(RawItemModel.source)
         )
@@ -216,7 +212,10 @@ def _synthesize_and_verify_cluster(
         )
         with _verifier_infer_lock:
             final_verification = verifier.verify_facts(
-                facts, usable_sources, source_index=source_index
+                facts,
+                usable_sources,
+                source_index=source_index,
+                previous_verification=initial_verification,
             )
 
     meta = {
@@ -248,7 +247,9 @@ async def run_incremental_pipeline(
     synth_limit = max_synthesize or settings.pipeline_max_synthesize_per_run
     t_start = time.time()
 
-    async def notify(stage: str, detail: str, extra: dict[str, Any] | None = None) -> None:
+    async def notify(
+        stage: str, detail: str, extra: dict[str, Any] | None = None
+    ) -> None:
         if progress_cb is not None:
             payload = {"stage": stage, "message": detail}
             if extra:
@@ -256,23 +257,23 @@ async def run_incremental_pipeline(
             await progress_cb(payload)
 
     async with AsyncSessionLocal() as session:
-        user, _ = await ensure_default_seed(
-            session, compute_embedding=settings.enable_clustering
-        )
+        await ensure_default_seed(session, compute_embedding=False)
 
         await notify("ingestion", "Yeni haberler taranıyor...")
         active_sources_rows = (
-            await session.execute(
-                select(SourceModel)
-                .where(SourceModel.is_active.is_(True))
-                .order_by(SourceModel.id.asc())
+            (
+                await session.execute(
+                    select(SourceModel)
+                    .where(SourceModel.is_active.is_(True))
+                    .order_by(SourceModel.id.asc())
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         source_specs = [
-            SourceSpec(
-                source_id=s.id, name=s.name, type=s.type, url=s.url
-            )
+            SourceSpec(source_id=s.id, name=s.name, type=s.type, url=s.url)
             for s in active_sources_rows
         ]
 
@@ -284,23 +285,21 @@ async def run_incremental_pipeline(
             fetch_items_from_sources,
             source_specs,
             existing_urls,
-            prefetch_empty_summaries=settings.enable_clustering,
+            prefetch_empty_summaries=False,
         )
         await _save_source_health(ingestion_stats.get("feed_stats") or [])
 
         # 2) Embedding + son 72 saat pgvector top-10 artımlı kümeleme
         merged_count = 0
         new_clusters_count = 0
-        touched_cluster_ids: set[int] = set()
 
         if new_items and not settings.enable_clustering:
-            # Kümeleme kapalı: BGE-M3 hiç yüklenmeden her haber doğrudan tekil kart kümesi olur
+            # Kümeleme kapalı: BGE-M3 hiç yüklenmez, HNSW indeksine sıfır vektör yazılmaz
             await notify("clustering", "Haberler düzenleniyor...")
-            zero_vec = [0.0] * EMBEDDING_DIM
             for it in sorted(new_items, key=lambda x: x.published_ts, reverse=True):
                 pub_dt = datetime.fromtimestamp(it.published_ts, tz=UTC)
                 db_cluster = EventClusterModel(
-                    centroid=zero_vec,
+                    centroid=None,
                     entities=sorted(it.entities),
                     latest_at=pub_dt,
                 )
@@ -324,7 +323,6 @@ async def run_incremental_pipeline(
                 await session.flush()
 
                 new_clusters_count += 1
-                touched_cluster_ids.add(db_cluster.id)
 
             await session.commit()
         elif new_items:
@@ -335,9 +333,7 @@ async def run_incremental_pipeline(
             embedder = await asyncio.to_thread(get_embedder)
             await asyncio.to_thread(embed_items, new_items, embedder)
 
-            cutoff_dt = datetime.now(UTC) - timedelta(
-                hours=ACTIVE_CLUSTER_WINDOW_HOURS
-            )
+            cutoff_dt = datetime.now(UTC) - timedelta(hours=ACTIVE_CLUSTER_WINDOW_HOURS)
 
             for it in sorted(new_items, key=lambda x: x.published_ts, reverse=True):
                 assert it.embedding is not None
@@ -404,7 +400,6 @@ async def run_incremental_pipeline(
                     db_cluster.latest_at = max(db_cluster.latest_at, pub_dt)
 
                     merged_count += 1
-                    touched_cluster_ids.add(db_cluster.id)
                 else:
                     db_cluster = EventClusterModel(
                         centroid=emb_list,
@@ -431,11 +426,10 @@ async def run_incremental_pipeline(
                     await session.flush()
 
                     new_clusters_count += 1
-                    touched_cluster_ids.add(db_cluster.id)
 
             await session.commit()
 
-        # 3) Sentezlenmemiş (veya yeni kaynak eklenmiş) kümeleri kullanıcı alaka sırasına göre seç
+        # 3) Sentezlenmemiş kümeleri kullanıcı alaka sırasına göre seç
         await notify(
             "synthesis",
             "Haberler hazırlanıyor...",
@@ -462,48 +456,34 @@ async def run_incremental_pipeline(
             )
         ]
 
-        # Yeni kaynak birleşen ama zaten sentezlenmiş kümeleri de güncelleme adayına ekle
-        if touched_cluster_ids:
-            merged_existing_stmt = (
-                select(EventClusterModel)
-                .where(
-                    EventClusterModel.id.in_(touched_cluster_ids),
-                    EventClusterModel.headline.is_not(None),
-                )
-                .options(
-                    selectinload(EventClusterModel.raw_items).selectinload(
-                        RawItemModel.source
-                    )
-                )
-            )
-            merged_existing = list(
-                (await session.execute(merged_existing_stmt)).scalars().all()
-            )
-            seen_pending = {c.id for c in pending_clusters}
-            for mc in merged_existing:
-                if mc.id not in seen_pending:
-                    pending_clusters.append(mc)
-
-        # Kullanıcı profil vektörüne göre sırala ki en alakalı kartlar önce üretilsin
-        user_vec = (
-            _to_np(user.profile_embedding)
-            if user.profile_embedding is not None
-            else None
-        )
+        # Sabit AI profili yanlılığı YOK: tüm güncel kümeler güncellik + çoklu kaynak
+        # puanıyla sıralanıp kaynak başına round-robin seçilir (tüm kategoriler eşit işlenir).
         now_ts = time.time()
 
-        def priority_key(cl: EventClusterModel) -> float:
+        def neutral_priority_key(cl: EventClusterModel) -> float:
             age_h = max(0.0, (now_ts - cl.latest_at.timestamp()) / 3600.0)
             rec = float(np.exp(-0.02 * age_h))
-            if not settings.enable_clustering or user_vec is None:
-                return rec
-            rel = float(np.dot(user_vec, _to_np(cl.centroid)))
-            multi_bonus = min(0.10, 0.05 * max(0, len(cl.raw_items) - 1))
-            return 0.70 * rel + 0.20 * rec + multi_bonus
+            multi_bonus = min(0.30, 0.12 * max(0, len(cl.raw_items) - 1))
+            return rec + multi_bonus
 
-        candidates_for_synth = sorted(
-            pending_clusters, key=priority_key, reverse=True
-        )[:synth_limit]
+        buckets: dict[int, list[EventClusterModel]] = {}
+        for cl in sorted(pending_clusters, key=neutral_priority_key, reverse=True):
+            lead_source_id = cl.raw_items[0].source_id if cl.raw_items else -1
+            buckets.setdefault(lead_source_id, []).append(cl)
+
+        candidates_for_synth: list[EventClusterModel] = []
+        round_idx = 0
+        while len(candidates_for_synth) < synth_limit:
+            added_this_round = False
+            for bucket in buckets.values():
+                if round_idx < len(bucket):
+                    candidates_for_synth.append(bucket[round_idx])
+                    added_this_round = True
+                    if len(candidates_for_synth) >= synth_limit:
+                        break
+            if not added_this_round:
+                break
+            round_idx += 1
 
         # ORM nesnelerini izole plain-Python çalışma öğelerine ayır (rollback sonrası MissingGreenlet imkansız)
         work_items: list[_ClusterWorkItem] = [
@@ -524,6 +504,9 @@ async def run_incremental_pipeline(
     # Sentez & doğrulama: her küme kendi izole DB oturumunda, I/O + LLM paralel işlenir
     synthesized_ids: list[int] = []
     failed_clusters: list[dict[str, Any]] = []
+    quota_exhausted = False
+    quota_retry_after_sec: float | None = None
+    llm_unreachable = False
     total_work = len(work_items)
     completed_work = 0
     progress_lock = asyncio.Lock()
@@ -535,8 +518,10 @@ async def run_incremental_pipeline(
     sem = asyncio.Semaphore(concurrency)
 
     async def _process_one_cluster(work: _ClusterWorkItem) -> None:
-        nonlocal completed_work
+        nonlocal completed_work, quota_exhausted, quota_retry_after_sec, llm_unreachable
         async with sem:
+            if quota_exhausted or llm_unreachable:
+                return
             t_card = time.time()
             try:
                 usable_sources, _ = await asyncio.to_thread(
@@ -548,10 +533,16 @@ async def run_incremental_pipeline(
                     if work.news_items:
                         raw_ids = [ni.item_id for ni in work.news_items]
                         db_items = (
-                            await item_session.execute(
-                                select(RawItemModel).where(RawItemModel.id.in_(raw_ids))
+                            (
+                                await item_session.execute(
+                                    select(RawItemModel).where(
+                                        RawItemModel.id.in_(raw_ids)
+                                    )
+                                )
                             )
-                        ).scalars().all()
+                            .scalars()
+                            .all()
+                        )
                         db_by_id = {ri.id: ri for ri in db_items}
                         for ni in work.news_items:
                             db_ri = db_by_id.get(ni.item_id)
@@ -612,9 +603,7 @@ async def run_incremental_pipeline(
                             ClusterClaimModel.cluster_id == work.cluster_id
                         )
                     )
-                    claim_texts_for_fts: list[str] = []
                     for pos, c_rep in enumerate(final_verification["claims"]):
-                        claim_texts_for_fts.append(c_rep["text"])
                         save_session.add(
                             ClusterClaimModel(
                                 cluster_id=work.cluster_id,
@@ -634,18 +623,6 @@ async def run_incremental_pipeline(
                             )
                         )
 
-                    fts_parts = [
-                        facts.headline,
-                        " ".join(claim_texts_for_fts),
-                        " ".join(work.raw_titles),
-                        " ".join(work.entities),
-                    ]
-                    await save_session.flush()
-                    await _update_cluster_fts(
-                        save_session,
-                        work.cluster_id,
-                        " ".join(p for p in fts_parts if p),
-                    )
                     await save_session.commit()
 
                 card_elapsed = round(time.time() - t_card, 2)
@@ -661,12 +638,49 @@ async def run_incremental_pipeline(
                 async with progress_lock:
                     synthesized_ids.append(work.cluster_id)
             except Exception as e:
-                logger.exception("Küme #%s sentezlenemedi", work.cluster_id)
-                async with progress_lock:
-                    failed_clusters.append(
-                        {"cluster_id": work.cluster_id, "error": str(e)}
-                    )
+                if _is_non_retryable_quota_error(e):
+                    first_hit = False
+                    async with progress_lock:
+                        if not quota_exhausted:
+                            quota_exhausted = True
+                            quota_retry_after_sec = _extract_retry_after_seconds(e)
+                            first_hit = True
+                    if first_hit:
+                        wait_info = (
+                            f" (~{quota_retry_after_sec / 3600:.1f} sa sonra)"
+                            if quota_retry_after_sec and quota_retry_after_sec >= 3600
+                            else (
+                                f" (~{int(quota_retry_after_sec)} sn sonra)"
+                                if quota_retry_after_sec
+                                else ""
+                            )
+                        )
+                        logger.warning(
+                            "LLM ücretsiz/günlük kotası doldu; kalan kümeler duraklatıldı ve kota yenilenince tekrar denenecek%s.",
+                            wait_info,
+                        )
+                elif _is_connection_error(e):
+                    first_hit = False
+                    async with progress_lock:
+                        if not llm_unreachable:
+                            llm_unreachable = True
+                            first_hit = True
+                    if first_hit:
+                        logger.warning(
+                            "LLM sunucusuna bağlanılamadı (%s / %s); kalan kümeler duraklatıldı. "
+                            "Yerel LLM sunucusunun çalıştığından veya LLM_PROVIDER ayarının doğru olduğundan emin ol.",
+                            settings.llm_provider,
+                            settings.llm_base_url,
+                        )
+                else:
+                    logger.exception("Küme #%s sentezlenemedi", work.cluster_id)
+                    async with progress_lock:
+                        failed_clusters.append(
+                            {"cluster_id": work.cluster_id, "error": str(e)}
+                        )
             finally:
+                if quota_exhausted or llm_unreachable:
+                    return
                 async with progress_lock:
                     completed_work += 1
                     done_now = completed_work
@@ -688,6 +702,11 @@ async def run_incremental_pipeline(
             )
         ).scalar_one()
 
+    pending_clusters_remaining = (
+        max(0, len(pending_clusters) - len(synthesized_ids))
+        if (quota_exhausted or llm_unreachable)
+        else max(0, len(pending_clusters) - len(work_items))
+    )
     result = {
         "fetched_new_items": len(new_items),
         "skipped_items": ingestion_stats.get("total_skipped", 0),
@@ -698,6 +717,10 @@ async def run_incremental_pipeline(
         "merged_into_existing_clusters": merged_count,
         "synthesized_cards_this_run": len(synthesized_ids),
         "synthesized_cluster_ids": synthesized_ids,
+        "pending_clusters_remaining": pending_clusters_remaining,
+        "quota_exhausted": quota_exhausted,
+        "quota_retry_after_sec": quota_retry_after_sec,
+        "llm_unreachable": llm_unreachable,
         "failed_clusters": failed_clusters,
         "total_synthesized_in_db": int(total_synthesized_in_db),
         "elapsed_sec": round(time.time() - t_start, 2),

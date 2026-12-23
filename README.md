@@ -1,6 +1,6 @@
-# VERIS — Verified Event & Relevance Intelligence System
+# VERIS — Doğrulanmış Haber ve İlgi Akışı Sistemi
 
-Kaynak temelli, NLI doğrulamalı, artımlı olay kümelemeli ve çift dilli (TR+EN) kişisel teknoloji/bilim akışı.
+Kaynak temelli, NLI doğrulamalı, artımlı olay kümelemeli ve çift dilli (TR+EN) kişisel haber akışı.
 
 ## Tek Komutla Çalıştırma (Önerilen)
 
@@ -9,12 +9,11 @@ cp .env.example .env   # isteğe bağlı (varsayılanlarla da çalışır)
 docker compose up -d --build
 ```
 
-Tek bu komutla **5 servis** otomatik ayağa kalkar:
+Tek bu komutla **3 servis** otomatik ayağa kalkar:
 - **Web Arayüzü (Next.js PWA):** `http://localhost:${WEB_PORT:-3000}` (`.env` içindeki `WEB_PORT` ile port değiştirilebilir; Caddy doğrudan bu porta yönlendirilebilir)
-- **Yönetici Paneli (Yalnızca Sunucu IP'si):** `http://localhost:${WEB_PORT:-3000}/admin` (dış IP'lerden `403`, gerekirse `.env` içinde `ADMIN_ALLOWED_IPS` eklenebilir)
-- **FastAPI API:** `http://localhost:${API_PORT:-8000}` (Alembic migrasyonu otomatik çalışır)
-- **ARQ Worker:** Periyodik ve otomatik 50'şer kartlık haber toplama/sentez işçisi
-- **PostgreSQL 16 + `pgvector`** (`veris-postgres`) & **Redis 7** (`veris-redis`)
+- **Yönetici Paneli:** `http://localhost:${WEB_PORT:-3000}/admin`
+- **FastAPI API:** `http://localhost:${API_PORT:-8000}` (tablolar açılışta otomatik oluşturulur; açılışta ve saatte bir otomatik tarama + `BackgroundTasks` ile çalışır)
+- **PostgreSQL 16 + `pgvector`** (`veris-postgres`)
 
 Durdurmak için:
 
@@ -41,3 +40,9 @@ docker compose exec backend python -m eval.run_eval --from-db
 # Yerel ortamda:
 python -m eval.run_eval --from-json veris_output_debug.json
 ```
+
+## Dokümanlar
+
+- `VERIS_Proje_Tanitim.pdf` — Çıktıya hazır, ekran görüntülü proje tanıtım raporu (8 sayfa)
+- `VERIS_Proje_Cercevesi.pdf` — Proje çerçevesi, kapsam, iş paketleri ve doğrulama özeti (2 sayfa)
+- `VERIS_Proje_Sunumu.pdf` — Ders sunumu slaytları (7 slayt)

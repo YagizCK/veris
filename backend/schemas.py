@@ -30,28 +30,17 @@ class FeedCardOut(BaseModel):
     source_count: int
     claims: list[ClaimOut]
     sources: list[SourceItemOut]
-    deep_dive_text: str | None = None
     is_liked: bool = False
     is_saved: bool = False
 
 
 class FeedResponse(BaseModel):
     cards: list[FeedCardOut]
-    focus_ratio: float
     total_unseen: int
     total_synthesized: int
     refill_triggered: bool = False
     pipeline_running: bool = False
-
-
-class DeepDiveRequest(BaseModel):
-    force: bool = False
-
-
-class DeepDiveResponse(BaseModel):
-    cluster_id: int
-    deep_dive_text: str
-    cached: bool
+    no_more_news: bool = False
 
 
 InteractionAction = Literal[
@@ -106,13 +95,11 @@ class ProfileOut(BaseModel):
     user_id: int
     onboarded: bool
     focus_profile: str
-    focus_ratio: float
     stats: dict[str, int] = Field(default_factory=dict)
 
 
 class ProfileUpdateRequest(BaseModel):
     focus_profile: str | None = Field(default=None, min_length=3, max_length=2000)
-    focus_ratio: float | None = Field(default=None, ge=0.5, le=1.0)
 
 
 class AdminSourceOut(BaseModel):
@@ -200,14 +187,12 @@ class AdminOverviewResponse(BaseModel):
     pipeline_status: dict[str, Any]
     sources: list[AdminSourceOut]
     source_health: dict[str, dict[str, Any]] = Field(default_factory=dict)
-    latest_eval: dict[str, Any] | None = None
     reports: list[AdminReportOut]
     recent_clusters: list[AdminClusterOut]
 
 
 class PipelineRunRequest(BaseModel):
     max_synthesize: int | None = Field(default=None, ge=1, le=100)
-    sync: bool = False
 
 
 class PipelineStatusResponse(BaseModel):

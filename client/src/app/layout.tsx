@@ -1,26 +1,17 @@
 import type { Metadata, Viewport } from "next";
-import { Geist } from "next/font/google";
 import { SwRegister } from "@/components/SwRegister";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-});
-
 export const metadata: Metadata = {
   title: "VERIS",
-  description: "Gürültüsüz, kişisel teknoloji ve bilim akışı.",
+  description: "Doğrulanmış, gürültüsüz ve kişisel haber akışı.",
   manifest: "/manifest.json",
   icons: {
     icon: [
       { url: "/favicon.png", sizes: "64x64", type: "image/png" },
       { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
     ],
-    apple: [
-      { url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
-    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
   },
   appleWebApp: {
     capable: true,
@@ -46,11 +37,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="tr"
-      suppressHydrationWarning
-      className={geistSans.variable}
-    >
+    <html lang="tr" suppressHydrationWarning>
       <head>
         <script
           dangerouslySetInnerHTML={{

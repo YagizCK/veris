@@ -8,11 +8,7 @@ interface BottomNavProps {
   savedCount?: number;
 }
 
-export function BottomNav({
-  activeTab,
-  onChangeTab,
-  savedCount,
-}: BottomNavProps) {
+export function BottomNav({ activeTab, onChangeTab, savedCount }: BottomNavProps) {
   const tabs: {
     id: "feed" | "saved" | "profile";
     label: string;
@@ -61,10 +57,7 @@ export function BottomNav({
                 />
               )}
               <div className="relative flex items-center justify-center">
-                <Icon
-                  className="h-[18px] w-[18px]"
-                  strokeWidth={active ? 2.1 : 1.7}
-                />
+                <Icon className="h-[18px] w-[18px]" strokeWidth={active ? 2.1 : 1.7} />
                 {tab.badge !== undefined && (
                   <span
                     className="tabular-nums absolute -top-1.5 -right-3.5 min-w-[16px] rounded-full px-1 text-center text-[11px] font-medium leading-[16px]"
@@ -77,11 +70,7 @@ export function BottomNav({
                   </span>
                 )}
               </div>
-              <span
-                className={`text-[11px] leading-none ${
-                  active ? "font-semibold" : "font-normal"
-                }`}
-              >
+              <span className={`text-[11px] leading-none ${active ? "font-semibold" : "font-normal"}`}>
                 {tab.label}
               </span>
             </button>

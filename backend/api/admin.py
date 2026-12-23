@@ -1,26 +1,17 @@
-"""
-Yalnızca sunucu IP'sinden (Docker host / localhost / ADMIN_ALLOWED_IPS) erişilebilen
-basit VERIS Yönetici API uçları (`/api/admin/*`).
-"""
+"""VERIS Yönetici API uçları (`/api/admin/*`)."""
 
 from __future__ import annotations
 
-import ipaddress
-import json
-import logging
-from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from redis.exceptions import RedisError
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.api.routes import (
-    _local_pipeline_status,
     enqueue_or_run_pipeline,
-    get_redis_pool,
+    get_local_pipeline_status,
 )
 from backend.config import get_settings
 from backend.database import get_db
@@ -32,7 +23,6 @@ from backend.models import (
     UserInteractionModel,
     UserModel,
 )
-from backend.rate_limit import get_client_ip
 from backend.schemas import (
     AdminClaimDetailOut,
     AdminClusterDetailResponse,
@@ -47,99 +37,18 @@ from backend.schemas import (
     PipelineStatusResponse,
 )
 from backend.services.feed_service import is_cluster_trust_eligible
-from backend.services.pipeline_runner import SOURCE_HEALTH_KEY
-from backend.worker import get_pipeline_status
-
-EVAL_REDIS_KEY = "veris:eval:latest"
-EVAL_FALLBACK_PATH = Path(__file__).resolve().parent.parent.parent / "eval" / "latest_eval.json"
+from backend.services.pipeline_runner import get_source_health
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
-logger = logging.getLogger("veris.admin")
 
-
-def _normalize_ip(raw: str) -> str:
-    ip_str = (raw or "").strip()
-    if not ip_str:
-        return ""
-    try:
-        addr = ipaddress.ip_address(ip_str)
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-            return str(addr.ipv4_mapped)
-        return str(addr)
-    except ValueError:
-        return ip_str
-
-
-def _is_docker_local_bridge_ip(ip_str: str) -> bool:
-    """Loopback veya yerel Docker/WSL2 köprü ağı IP'si."""
-    try:
-        addr = ipaddress.ip_address(_normalize_ip(ip_str))
-        return addr.is_loopback or addr.is_private
-    except ValueError:
-        return False
-
-
-def _strip_host_port(host_header: str) -> str:
-    h = (host_header or "").strip().lower()
-    if h.startswith("["):
-        end = h.find("]")
-        return h[1:end] if end != -1 else h
-    return h.split(":")[0]
-
-
-async def require_server_ip(request: Request) -> None:
-    """
-    Yalnızca Docker'ın çalıştığı sunucudan (localhost / 127.0.0.1 / ::1 veya
-    .env'deki ADMIN_ALLOWED_IPS) gelen isteklere izin verir.
-    """
-    settings = get_settings()
-    allowed_ips = {_normalize_ip(ip) for ip in settings.admin_allowed_ip_set} | {
-        "127.0.0.1",
-        "::1",
-    }
-
-    client_ip = _normalize_ip(get_client_ip(request))
-    peer_ip = _normalize_ip(request.client.host if request.client else "")
-    orig_host = _strip_host_port(
-        request.headers.get("x-original-host")
-        or request.headers.get("host")
-        or ""
-    )
-
-    # 1. İstemci IP'si doğrudan izinli listedeyse (127.0.0.1, ::1 veya ADMIN_ALLOWED_IPS)
-    if client_ip in allowed_ips:
-        return
-
-    # 2. Docker Desktop Windows/Mac veya Docker bridge üzerinden sunucudaki localhost'tan açıldıysa
-    # (Caddy dışarıdan istek yönlendirirken gerçek dış IP'yi X-Forwarded-For'a yazar ve Host dış alan adıdır)
-    if _is_docker_local_bridge_ip(client_ip) and (
-        orig_host in ("localhost", "127.0.0.1", "::1") or orig_host in allowed_ips
-    ):
-        return
-
-    logger.warning(
-        "Admin erişimi reddedildi: client_ip=%s peer_ip=%s orig_host=%s xff=%s",
-        client_ip,
-        peer_ip,
-        orig_host,
-        request.headers.get("x-forwarded-for", ""),
-    )
-    raise HTTPException(
-        status_code=403,
-        detail="Yönetici paneline yalnızca sunucu üzerinden erişilebilir.",
-    )
-
-
-admin_router = APIRouter(
-    prefix="/api/admin",
-    tags=["admin"],
-    dependencies=[Depends(require_server_ip)],
-)
+admin_router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 
 @admin_router.get("/overview", response_model=AdminOverviewResponse)
 async def admin_overview(db: DbSession) -> AdminOverviewResponse:
-    raw_items_count = (await db.execute(select(func.count(RawItemModel.id)))).scalar_one()
+    raw_items_count = (
+        await db.execute(select(func.count(RawItemModel.id)))
+    ).scalar_one()
     clusters_count = (
         await db.execute(select(func.count(EventClusterModel.id)))
     ).scalar_one()
@@ -154,62 +63,43 @@ async def admin_overview(db: DbSession) -> AdminOverviewResponse:
     ).scalar_one()
 
     synth_clusters = (
-        await db.execute(
-            select(EventClusterModel)
-            .where(EventClusterModel.headline.is_not(None))
-            .options(selectinload(EventClusterModel.raw_items))
-            .order_by(EventClusterModel.latest_at.desc())
-            .limit(100)
+        (
+            await db.execute(
+                select(EventClusterModel)
+                .where(EventClusterModel.headline.is_not(None))
+                .options(selectinload(EventClusterModel.raw_items))
+                .order_by(EventClusterModel.latest_at.desc())
+                .limit(100)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     visible_count = sum(1 for c in synth_clusters if is_cluster_trust_eligible(c))
     hidden_low_trust = len(synth_clusters) - visible_count
 
     sources = (
-        await db.execute(select(SourceModel).order_by(SourceModel.id.asc()))
-    ).scalars().all()
+        (await db.execute(select(SourceModel).order_by(SourceModel.id.asc())))
+        .scalars()
+        .all()
+    )
 
     reports = (
-        await db.execute(
-            select(FeedbackReportModel)
-            .options(selectinload(FeedbackReportModel.cluster))
-            .order_by(FeedbackReportModel.created_at.desc())
-            .limit(50)
+        (
+            await db.execute(
+                select(FeedbackReportModel)
+                .options(selectinload(FeedbackReportModel.cluster))
+                .order_by(FeedbackReportModel.created_at.desc())
+                .limit(50)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
-    redis = await get_redis_pool()
-    source_health: dict[str, dict[str, Any]] = {}
-    latest_eval: dict[str, Any] | None = None
-    try:
-        p_status = await get_pipeline_status(redis) if redis else _local_pipeline_status
-        if redis is not None:
-            try:
-                raw_health = await redis.get(SOURCE_HEALTH_KEY)
-                if raw_health:
-                    if isinstance(raw_health, bytes):
-                        raw_health = raw_health.decode("utf-8")
-                    source_health = json.loads(raw_health)
-            except (RedisError, OSError, ValueError):
-                source_health = {}
-            try:
-                raw_eval = await redis.get(EVAL_REDIS_KEY)
-                if raw_eval:
-                    if isinstance(raw_eval, bytes):
-                        raw_eval = raw_eval.decode("utf-8")
-                    latest_eval = json.loads(raw_eval)
-            except (RedisError, OSError, ValueError):
-                latest_eval = None
-    finally:
-        if redis is not None:
-            await redis.aclose()
-
-    if latest_eval is None and EVAL_FALLBACK_PATH.exists():
-        try:
-            latest_eval = json.loads(EVAL_FALLBACK_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            latest_eval = None
+    source_health = get_source_health()
+    p_status = get_local_pipeline_status()
 
     settings = get_settings()
 
@@ -242,12 +132,15 @@ async def admin_overview(db: DbSession) -> AdminOverviewResponse:
             for s in sources
         ],
         source_health=source_health,
-        latest_eval=latest_eval,
         reports=[
             AdminReportOut(
                 id=r.id,
                 cluster_id=r.cluster_id,
-                headline=(r.cluster.headline if r.cluster and r.cluster.headline else f"#{r.cluster_id}"),
+                headline=(
+                    r.cluster.headline
+                    if r.cluster and r.cluster.headline
+                    else f"#{r.cluster_id}"
+                ),
                 claim_id=r.claim_id,
                 reason=r.reason,
                 trust_score_at_report=r.trust_score_at_report,
@@ -381,7 +274,9 @@ async def admin_cluster_detail(
             .where(EventClusterModel.id == cluster_id)
             .options(
                 selectinload(EventClusterModel.claims),
-                selectinload(EventClusterModel.raw_items).selectinload(RawItemModel.source),
+                selectinload(EventClusterModel.raw_items).selectinload(
+                    RawItemModel.source
+                ),
             )
         )
     ).scalar_one_or_none()

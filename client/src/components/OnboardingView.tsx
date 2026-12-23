@@ -4,14 +4,21 @@ import { useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
 
 const PRESET_TOPICS = [
-  "Yapay Zekâ",
-  "Yazılım & Geliştirme",
-  "Açık Kaynak",
-  "Donanım & GPU",
+  "Dünya & Gündem",
+  "Ekonomi & Finans",
+  "Girişim & İş Dünyası",
+  "Sağlık & Yaşam",
+  "İklim & Enerji",
+  "Spor",
+  "Kültür & Sanat",
+  "Sinema & Dizi",
+  "Video Oyunları & E-Spor",
+  "Tarih & Toplum",
+  "Eğitim & Kariyer",
+  "Seyahat & Coğrafya",
+  "Yapay Zekâ & Teknoloji",
+  "Yazılım & Siber Güvenlik",
   "Bilim & Uzay",
-  "Siber Güvenlik",
-  "Robotik",
-  "Girişim & Teknoloji",
 ];
 
 interface OnboardingViewProps {
@@ -26,17 +33,10 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
   const [error, setError] = useState<string | null>(null);
 
   function toggleTopic(topic: string) {
-    setSelected((prev) =>
-      prev.includes(topic) ? prev.filter((t) => t !== topic) : [...prev, topic]
-    );
+    setSelected((prev) => (prev.includes(topic) ? prev.filter((t) => t !== topic) : [...prev, topic]));
   }
 
-  const combinedProfile = [
-    selected.join(", "),
-    customText.trim(),
-  ]
-    .filter(Boolean)
-    .join(". ");
+  const combinedProfile = [selected.join(", "), customText.trim()].filter(Boolean).join(". ");
 
   const canSubmit = combinedProfile.trim().length >= 3 && !submitting;
 
@@ -48,9 +48,7 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
     try {
       await onComplete(combinedProfile.trim());
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Kaydedilemedi. Lütfen tekrar dene."
-      );
+      setError(err instanceof Error ? err.message : "Kaydedilemedi. Lütfen tekrar dene.");
       setSubmitting(false);
     }
   }
@@ -69,19 +67,8 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
         }}
       >
         <div className="flex items-center gap-2.5">
-          <svg
-            width="24"
-            height="24"
-            viewBox="0 0 64 64"
-            fill="none"
-            aria-hidden="true"
-          >
-            <rect
-              width="64"
-              height="64"
-              rx="14"
-              fill={isDark ? "#f3f5f8" : "#14171c"}
-            />
+          <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <rect width="64" height="64" rx="14" fill={isDark ? "#f3f5f8" : "#14171c"} />
             <path
               d="M16 18L30 48L48 16"
               stroke={isDark ? "#0d0f12" : "#ffffff"}
@@ -91,17 +78,14 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
             />
             <circle cx="48" cy="16" r="5" fill="var(--ai-accent)" />
           </svg>
-          <span className="text-[15px] font-semibold tracking-tight">
-            VERIS
-          </span>
+          <span className="text-[15px] font-semibold tracking-tight">VERIS</span>
         </div>
 
         <h1 className="mt-5 text-[22px] font-semibold leading-snug tracking-[-0.015em]">
           Neleri takip etmek istersin?
         </h1>
         <p className="mt-1.5 text-[13.5px]" style={{ color: "var(--muted)" }}>
-          Akışını ilgi alanlarına göre şekillendirmek için en az bir konu seç
-          veya kendi alanını yaz.
+          Akışını ilgi alanlarına göre şekillendirmek için en az bir konu seç veya kendi alanını yaz.
         </p>
 
         {/* Hazır konu seçenekleri */}
@@ -133,7 +117,7 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
             rows={3}
             value={customText}
             onChange={(e) => setCustomText(e.target.value)}
-            placeholder="İstersen ek ilgi alanları yaz (ör. yerel çalışan modeller, web performansı, biyoteknoloji)..."
+            placeholder="İstersen ek ilgi alanları yaz (ör. dünya tarihi, fotoğrafçılık, ekonomi, biyoteknoloji)..."
             aria-label="Ek ilgi alanları"
             className="w-full resize-none rounded-lg border px-3.5 py-2.5 text-[13.5px] leading-relaxed outline-none"
             style={{
@@ -145,10 +129,7 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
         </div>
 
         {error && (
-          <p
-            className="mt-2.5 text-[12.5px]"
-            style={{ color: "var(--trust-warn-ink)" }}
-          >
+          <p className="mt-2.5 text-[12.5px]" style={{ color: "var(--trust-warn-ink)" }}>
             {error}
           </p>
         )}

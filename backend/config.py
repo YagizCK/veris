@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "postgresql+asyncpg://veris:veris@localhost:5432/veris"
-    redis_url: str = "redis://localhost:6379/0"
 
     llm_provider: str = "local"
     llm_base_url: str = "http://localhost:8080/v1"
@@ -35,16 +34,11 @@ class Settings(BaseSettings):
     pipeline_max_synthesize_per_run: int = 50
     feed_auto_refill_threshold: int = 15
     min_feed_trust_score: float = 0.45
-    admin_allowed_ips: str = "127.0.0.1,::1"
     cors_origins: str = "*"
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
-
-    @property
-    def admin_allowed_ip_set(self) -> set[str]:
-        return {ip.strip() for ip in self.admin_allowed_ips.split(",") if ip.strip()}
 
 
 @lru_cache

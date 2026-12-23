@@ -17,27 +17,12 @@ services:
       timeout: 5s
       retries: 15
 
-  redis:
-    image: redis:7-alpine
-    container_name: veris-redis
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
-    volumes:
-      - veris_redisdata:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 15
-
   backend:
     build:
       context: .
       dockerfile: Dockerfile.backend
       args:
-        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu128}
     image: veris-backend:latest
     container_name: veris-backend
     restart: unless-stopped
@@ -46,14 +31,12 @@ services:
         required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-veris}:${POSTGRES_PASSWORD:-veris}@postgres:5432/${POSTGRES_DB:-veris}
-      REDIS_URL: redis://redis:6379/0
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
       LLM_PROVIDER: ${LLM_PROVIDER:-local}
       LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8080/v1}
       LLM_API_KEY: ${LLM_API_KEY:-local-no-key}
       LLM_MODEL: ${LLM_MODEL:-Qwen3.5-4B-Unsloth-UD-Q4_K_XL-Text-128K}
       DISABLE_THINKING: ${DISABLE_THINKING:-1}
-      LLM_MAX_RPM: ${LLM_MAX_RPM:-0}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -62,13 +45,19 @@ services:
       NLI_MODEL: ${NLI_MODEL:-MoritzLaurer/mDeBERTa-v3-base-mnli-xnli}
       ENABLE_CLUSTERING: ${ENABLE_CLUSTERING:-1}
       ENABLE_VERIFICATION: ${ENABLE_VERIFICATION:-1}
-      MODEL_DEVICE: ${MODEL_DEVICE:-cpu}
+      MODEL_DEVICE: ${MODEL_DEVICE:-cuda}
       PIPELINE_MAX_SYNTHESIZE_PER_RUN: ${PIPELINE_MAX_SYNTHESIZE_PER_RUN:-50}
       PIPELINE_CONCURRENCY: ${PIPELINE_CONCURRENCY:-4}
       MIN_FEED_TRUST_SCORE: ${MIN_FEED_TRUST_SCORE:-0.45}
-      ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:-127.0.0.1,::1}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     ports:
       - "${API_PORT:-8000}:8000"
     volumes:
@@ -76,61 +65,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/health"]
       interval: 10s
       timeout: 5s
       retries: 15
       start_period: 15s
-
-  worker:
-    build:
-      context: .
-      dockerfile: Dockerfile.backend
-      args:
-        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
-    image: veris-backend:latest
-    container_name: veris-worker
-    restart: unless-stopped
-    command: ["arq", "backend.worker.WorkerSettings"]
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-veris}:${POSTGRES_PASSWORD:-veris}@postgres:5432/${POSTGRES_DB:-veris}
-      REDIS_URL: redis://redis:6379/0
-      LLM_PROVIDER: ${LLM_PROVIDER:-local}
-      LLM_BASE_URL: ${LLM_BASE_URL:-http://host.docker.internal:8080/v1}
-      LLM_API_KEY: ${LLM_API_KEY:-local-no-key}
-      LLM_MODEL: ${LLM_MODEL:-Qwen3.5-4B-Unsloth-UD-Q4_K_XL-Text-128K}
-      DISABLE_THINKING: ${DISABLE_THINKING:-1}
-      LLM_MAX_RPM: ${LLM_MAX_RPM:-0}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
-      NLI_MODEL: ${NLI_MODEL:-MoritzLaurer/mDeBERTa-v3-base-mnli-xnli}
-      ENABLE_CLUSTERING: ${ENABLE_CLUSTERING:-1}
-      ENABLE_VERIFICATION: ${ENABLE_VERIFICATION:-1}
-      MODEL_DEVICE: ${MODEL_DEVICE:-cpu}
-      PIPELINE_MAX_SYNTHESIZE_PER_RUN: ${PIPELINE_MAX_SYNTHESIZE_PER_RUN:-50}
-      PIPELINE_CONCURRENCY: ${PIPELINE_CONCURRENCY:-4}
-      MIN_FEED_TRUST_SCORE: ${MIN_FEED_TRUST_SCORE:-0.45}
-      ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:-127.0.0.1,::1}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - veris_hf_cache:/root/.cache/huggingface
-    depends_on:
-      backend:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
 
   client:
     build:
@@ -150,5 +90,4 @@ services:
 
 volumes:
   veris_pgdata:
-  veris_redisdata:
   veris_hf_cache:

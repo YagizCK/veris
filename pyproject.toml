@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "veris"
 version = "0.1.0"
-description = "VERIS — Verified Event & Relevance Intelligence System"
+description = "VERIS — Doğrulanmış Haber ve İlgi Akışı Sistemi"
 requires-python = ">=3.11"
 
 [tool.setuptools.packages.find]

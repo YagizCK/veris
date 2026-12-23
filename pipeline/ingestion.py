@@ -38,10 +38,174 @@ def default_source_specs() -> list[SourceSpec]:
     specs = [
         SourceSpec(name=name, type="rss", url=url) for name, url in DEFAULT_RSS_FEEDS
     ]
-    specs.append(
-        SourceSpec(name="Hacker News", type="hn_algolia", url=HN_ALGOLIA_URL)
-    )
+    specs.append(SourceSpec(name="Hacker News", type="hn_algolia", url=HN_ALGOLIA_URL))
     return specs
+
+
+def _fetch_single_source(
+    src: SourceSpec,
+    max_items_per_feed: int,
+    now_ts: float,
+    headers: dict[str, str],
+) -> tuple[list[NewsItem], dict[str, Any], list[dict[str, Any]]]:
+    """Tek bir RSS veya HN Algolia kaynağını paralel güvenli biçimde çeker."""
+    local_items: list[NewsItem] = []
+    local_skipped: list[dict[str, Any]] = []
+    t0 = time.time()
+    kept, skipped = 0, 0
+    http_status: int | None = None
+    error_msg: str | None = None
+    local_seen: set[str] = set()
+
+    with httpx.Client(
+        timeout=HTTP_TIMEOUT_SEC, follow_redirects=True, headers=headers
+    ) as http_client:
+        if src.type == "rss":
+            try:
+                resp = http_client.get(src.url)
+                http_status = resp.status_code
+                resp.raise_for_status()
+                feed = feedparser.parse(resp.text)
+
+                for entry in feed.entries[:max_items_per_feed]:
+                    title = strip_html(entry.get("title", ""))
+                    url = (entry.get("link") or "").strip()
+                    if not title or not url:
+                        skipped += 1
+                        continue
+                    canon = normalize_url(url)
+                    if canon in local_seen:
+                        skipped += 1
+                        local_skipped.append(
+                            {
+                                "source": src.name,
+                                "title": title,
+                                "url": url,
+                                "reason": "duplicate_canonical_url",
+                            }
+                        )
+                        continue
+                    blocked = is_blocked_domain(url)
+                    if blocked:
+                        skipped += 1
+                        local_skipped.append(
+                            {
+                                "source": src.name,
+                                "title": title,
+                                "url": url,
+                                "reason": blocked,
+                            }
+                        )
+                        continue
+
+                    local_seen.add(canon)
+                    summary = strip_html(
+                        entry.get("summary", entry.get("description", ""))
+                    )[:600]
+                    parsed_time = entry.get("published_parsed") or entry.get(
+                        "updated_parsed"
+                    )
+                    pub_ts = (
+                        float(calendar.timegm(parsed_time)) if parsed_time else now_ts
+                    )
+
+                    local_items.append(
+                        NewsItem(
+                            item_id=0,
+                            source_id=src.source_id,
+                            source_name=src.name,
+                            title=title,
+                            url=url,
+                            canonical_url=canon,
+                            summary_raw=summary,
+                            published_ts=pub_ts,
+                            entities=extract_entities(f"{title} {summary[:250]}"),
+                        )
+                    )
+                    kept += 1
+            except (httpx.HTTPError, OSError, ValueError, KeyError) as e:
+                error_msg = str(e)
+
+        elif src.type == "hn_algolia":
+            try:
+                resp = http_client.get(src.url)
+                http_status = resp.status_code
+                resp.raise_for_status()
+                hits = resp.json().get("hits", [])
+
+                for hit in hits:
+                    if kept >= max_items_per_feed:
+                        break
+                    title = strip_html(hit.get("title", ""))
+                    url = (hit.get("url") or "").strip()
+                    if not title or not url:
+                        skipped += 1
+                        local_skipped.append(
+                            {
+                                "source": src.name,
+                                "title": title,
+                                "url": url,
+                                "reason": "hn_no_external_url",
+                            }
+                        )
+                        continue
+                    canon = normalize_url(url)
+                    if canon in local_seen:
+                        skipped += 1
+                        local_skipped.append(
+                            {
+                                "source": src.name,
+                                "title": title,
+                                "url": url,
+                                "reason": "duplicate_canonical_url",
+                            }
+                        )
+                        continue
+                    blocked = is_blocked_domain(url)
+                    if blocked:
+                        skipped += 1
+                        local_skipped.append(
+                            {
+                                "source": src.name,
+                                "title": title,
+                                "url": url,
+                                "reason": blocked,
+                            }
+                        )
+                        continue
+
+                    local_seen.add(canon)
+                    pub_ts = float(hit.get("created_at_i") or now_ts)
+                    local_items.append(
+                        NewsItem(
+                            item_id=0,
+                            source_id=src.source_id,
+                            source_name=src.name,
+                            title=title,
+                            url=url,
+                            canonical_url=canon,
+                            summary_raw="",
+                            published_ts=pub_ts,
+                            entities=extract_entities(title),
+                        )
+                    )
+                    kept += 1
+            except (httpx.HTTPError, OSError, ValueError, KeyError) as e:
+                error_msg = str(e)
+        else:
+            error_msg = f"unsupported_source_type:{src.type}"
+
+    stat = {
+        "source_name": src.name,
+        "source_type": src.type,
+        "feed_url": src.url,
+        "http_status": http_status,
+        "elapsed_sec": round(time.time() - t0, 3),
+        "kept": kept,
+        "skipped": skipped,
+        "error": error_msg,
+    }
+    return local_items, stat, local_skipped
 
 
 def fetch_items_from_sources(
@@ -51,7 +215,7 @@ def fetch_items_from_sources(
     prefetch_empty_summaries: bool = PREFETCH_EMPTY_SUMMARIES,
 ) -> tuple[list[NewsItem], dict[str, Any]]:
     """
-    Verilen kaynak listesinden (RSS/Atom ve HN Algolia API) ham içerikleri toplar.
+    Verilen kaynak listesinden (RSS/Atom ve HN Algolia API) ham içerikleri paralel toplar.
     existing_canonical_urls içindeki haberler yinelenmeden elenir.
     """
     active_sources = sources if sources is not None else default_source_specs()
@@ -66,171 +230,48 @@ def fetch_items_from_sources(
         "User-Agent": USER_AGENT,
         "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, application/json;q=0.9, */*;q=0.8",
     }
-    with httpx.Client(
-        timeout=HTTP_TIMEOUT_SEC, follow_redirects=True, headers=headers
-    ) as http_client:
-        for src in active_sources:
-            t0 = time.time()
-            kept, skipped = 0, 0
-            http_status: int | None = None
-            error_msg: str | None = None
-
-            if src.type == "rss":
-                try:
-                    resp = http_client.get(src.url)
-                    http_status = resp.status_code
-                    resp.raise_for_status()
-                    feed = feedparser.parse(resp.text)
-
-                    for entry in feed.entries[:max_items_per_feed]:
-                        title = strip_html(entry.get("title", ""))
-                        url = (entry.get("link") or "").strip()
-                        if not title or not url:
-                            skipped += 1
-                            continue
-                        canon = normalize_url(url)
-                        if canon in seen_canonical:
-                            skipped += 1
-                            skipped_items.append(
-                                {
-                                    "source": src.name,
-                                    "title": title,
-                                    "url": url,
-                                    "reason": "duplicate_canonical_url",
-                                }
-                            )
-                            continue
-                        blocked = is_blocked_domain(url)
-                        if blocked:
-                            skipped += 1
-                            skipped_items.append(
-                                {
-                                    "source": src.name,
-                                    "title": title,
-                                    "url": url,
-                                    "reason": blocked,
-                                }
-                            )
-                            continue
-
-                        seen_canonical.add(canon)
-                        summary = strip_html(
-                            entry.get("summary", entry.get("description", ""))
-                        )[:600]
-                        parsed_time = entry.get("published_parsed") or entry.get(
-                            "updated_parsed"
-                        )
-                        pub_ts = (
-                            float(calendar.timegm(parsed_time))
-                            if parsed_time
-                            else now_ts
-                        )
-
-                        items.append(
-                            NewsItem(
-                                item_id=next_id,
-                                source_id=src.source_id,
-                                source_name=src.name,
-                                title=title,
-                                url=url,
-                                canonical_url=canon,
-                                summary_raw=summary,
-                                published_ts=pub_ts,
-                                entities=extract_entities(f"{title} {summary[:250]}"),
-                            )
-                        )
-                        next_id += 1
-                        kept += 1
-                except (httpx.HTTPError, OSError, ValueError, KeyError) as e:
-                    error_msg = str(e)
-
-            elif src.type == "hn_algolia":
-                try:
-                    resp = http_client.get(src.url)
-                    http_status = resp.status_code
-                    resp.raise_for_status()
-                    hits = resp.json().get("hits", [])
-
-                    for hit in hits:
-                        if kept >= max_items_per_feed:
-                            break
-                        title = strip_html(hit.get("title", ""))
-                        url = (hit.get("url") or "").strip()
-                        if not title or not url:
-                            skipped += 1
-                            skipped_items.append(
-                                {
-                                    "source": src.name,
-                                    "title": title,
-                                    "url": url,
-                                    "reason": "hn_no_external_url",
-                                }
-                            )
-                            continue
-                        canon = normalize_url(url)
-                        if canon in seen_canonical:
-                            skipped += 1
-                            skipped_items.append(
-                                {
-                                    "source": src.name,
-                                    "title": title,
-                                    "url": url,
-                                    "reason": "duplicate_canonical_url",
-                                }
-                            )
-                            continue
-                        blocked = is_blocked_domain(url)
-                        if blocked:
-                            skipped += 1
-                            skipped_items.append(
-                                {
-                                    "source": src.name,
-                                    "title": title,
-                                    "url": url,
-                                    "reason": blocked,
-                                }
-                            )
-                            continue
-
-                        seen_canonical.add(canon)
-                        pub_ts = float(hit.get("created_at_i") or now_ts)
-                        items.append(
-                            NewsItem(
-                                item_id=next_id,
-                                source_id=src.source_id,
-                                source_name=src.name,
-                                title=title,
-                                url=url,
-                                canonical_url=canon,
-                                summary_raw="",
-                                published_ts=pub_ts,
-                                entities=extract_entities(title),
-                            )
-                        )
-                        next_id += 1
-                        kept += 1
-                except (httpx.HTTPError, OSError, ValueError, KeyError) as e:
-                    error_msg = str(e)
-            else:
-                error_msg = f"unsupported_source_type:{src.type}"
-
-            feed_stats.append(
-                {
-                    "source_name": src.name,
-                    "source_type": src.type,
-                    "feed_url": src.url,
-                    "http_status": http_status,
-                    "elapsed_sec": round(time.time() - t0, 3),
-                    "kept": kept,
-                    "skipped": skipped,
-                    "error": error_msg,
-                }
+    if active_sources:
+        with ThreadPoolExecutor(max_workers=min(10, len(active_sources))) as pool:
+            fetched_batches = list(
+                pool.map(
+                    lambda s: _fetch_single_source(
+                        s, max_items_per_feed, now_ts, headers
+                    ),
+                    active_sources,
+                )
             )
+        for local_items, stat, local_skipped in fetched_batches:
+            skipped_items.extend(local_skipped)
+            deduped_kept = 0
+            deduped_skipped = stat["skipped"]
+            for it in local_items:
+                if it.canonical_url in seen_canonical:
+                    deduped_skipped += 1
+                    skipped_items.append(
+                        {
+                            "source": it.source_name,
+                            "title": it.title,
+                            "url": it.url,
+                            "reason": "duplicate_canonical_url",
+                        }
+                    )
+                    continue
+                seen_canonical.add(it.canonical_url)
+                it.item_id = next_id
+                next_id += 1
+                items.append(it)
+                deduped_kept += 1
+            stat["kept"] = deduped_kept
+            stat["skipped"] = deduped_skipped
+            feed_stats.append(stat)
 
     # Metin uzunluğu eşitleme: Özeti boş olan kaynakları (HN vb.) paralel ön-çekimle hızlıca eşitle
     prefetched_count = 0
-    empty_items = [it for it in items if not it.summary_raw] if prefetch_empty_summaries else []
+    empty_items = (
+        [it for it in items if not it.summary_raw] if prefetch_empty_summaries else []
+    )
     if empty_items:
+
         def _prefetch_one(it: NewsItem) -> bool:
             with httpx.Client(
                 timeout=PREFETCH_TIMEOUT_SEC, follow_redirects=True, headers=headers

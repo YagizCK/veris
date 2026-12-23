@@ -16,8 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# PyTorch (varsayılan CPU wheel: hafif imaj ve GPU VRAM'ini yerel LLM'e bırakır; GPU için TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128)
-ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+# PyTorch (varsayılan CUDA 12.8 GPU wheel; CPU için TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu)
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
 COPY requirements.txt ./
 RUN pip install --index-url ${TORCH_INDEX_URL} torch && \
     grep -v -E '^torch([<>=!~].*)?$' requirements.txt > /tmp/requirements-notorch.txt && \
@@ -33,4 +33,4 @@ RUN pip install --no-deps --no-build-isolation -e .
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "alembic -c backend/alembic.ini upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port 8000"]
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]

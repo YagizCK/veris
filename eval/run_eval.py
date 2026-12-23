@@ -160,7 +160,9 @@ def run_synthetic_hallucination_eval(
     return report
 
 
-def load_samples_from_json(json_path: Path) -> list[tuple[FactSynthesis, list[NewsItem]]]:
+def load_samples_from_json(
+    json_path: Path,
+) -> list[tuple[FactSynthesis, list[NewsItem]]]:
     payload = json.loads(json_path.read_text(encoding="utf-8"))
     samples: list[tuple[FactSynthesis, list[NewsItem]]] = []
 
@@ -198,7 +200,9 @@ def load_samples_from_json(json_path: Path) -> list[tuple[FactSynthesis, list[Ne
     return samples
 
 
-async def load_samples_from_db(limit: int = 20) -> list[tuple[FactSynthesis, list[NewsItem]]]:
+async def load_samples_from_db(
+    limit: int = 20,
+) -> list[tuple[FactSynthesis, list[NewsItem]]]:
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
 
@@ -247,7 +251,9 @@ async def load_samples_from_db(limit: int = 20) -> list[tuple[FactSynthesis, lis
     return samples
 
 
-def build_live_samples(top_k: int = TOP_K_CARDS) -> list[tuple[FactSynthesis, list[NewsItem]]]:
+def build_live_samples(
+    top_k: int = TOP_K_CARDS,
+) -> list[tuple[FactSynthesis, list[NewsItem]]]:
     embedder = get_embedder()
     verifier = get_verifier()
     llm_client = create_llm_client()
@@ -340,17 +346,6 @@ def main() -> None:
         print(f"Rapor kaydedildi: {latest_path}")
     except OSError as e:
         print(f"[UYARI] Rapor kaydedilemedi: {e}")
-
-    try:
-        import os
-        import redis as sync_redis
-
-        r_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-        rc = sync_redis.from_url(r_url, socket_connect_timeout=1.5, socket_timeout=1.5)
-        rc.set("veris:eval:latest", json.dumps(summary_payload, ensure_ascii=False))
-        rc.close()
-    except Exception:
-        pass
 
 
 if __name__ == "__main__":

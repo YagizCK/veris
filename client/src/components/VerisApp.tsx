@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, RotateCcw } from "lucide-react";
 import {
-  fetchDeepDive,
   fetchFeed,
   fetchProfile,
   fetchSavedCards,
@@ -14,11 +13,7 @@ import {
 } from "@/lib/api";
 import type { FeedCard } from "@/lib/types";
 import { BottomNav } from "./BottomNav";
-import {
-  DeepDiveDrawer,
-  ReportDrawer,
-  SourcesDrawer,
-} from "./Drawers";
+import { ReportDrawer, SourcesDrawer } from "./Drawers";
 import { FeedCardView } from "./FeedCardView";
 import { OnboardingView } from "./OnboardingView";
 import { ProfileTab } from "./ProfileTab";
@@ -30,19 +25,17 @@ const FEED_BATCH_SIZE = 50;
 const PREFETCH_REMAINING_THRESHOLD = 12;
 
 export function VerisApp() {
-  const [activeTab, setActiveTab] = useState<"feed" | "saved" | "profile">(
-    "feed"
-  );
+  const [activeTab, setActiveTab] = useState<"feed" | "saved" | "profile">("feed");
   const [isDark, setIsDark] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState<boolean | null>(null);
 
   // Akış durumu
-  const [focusRatio, setFocusRatio] = useState(0.8);
   const [cards, setCards] = useState<FeedCard[]>([]);
   const [feedLoading, setFeedLoading] = useState(true);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [totalSynthesized, setTotalSynthesized] = useState(0);
   const [pipelineRunning, setPipelineRunning] = useState(false);
+  const [noMoreNews, setNoMoreNews] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [hasScrolled, setHasScrolled] = useState(false);
@@ -53,9 +46,6 @@ export function VerisApp() {
   const [savedRefreshTick, setSavedRefreshTick] = useState(0);
 
   // Çekmece durumları
-  const [deepDiveCard, setDeepDiveCard] = useState<FeedCard | null>(null);
-  const [deepDiveLoading, setDeepDiveLoading] = useState(false);
-  const [deepDiveError, setDeepDiveError] = useState<string | null>(null);
   const [sourcesCard, setSourcesCard] = useState<FeedCard | null>(null);
   const [reportCard, setReportCard] = useState<FeedCard | null>(null);
 
@@ -65,9 +55,7 @@ export function VerisApp() {
     onUndo?: () => void;
   } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingShowLessTimersRef = useRef<
-    Map<number, ReturnType<typeof setTimeout>>
-  >(new Map());
+  const pendingShowLessTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
   // Dikey kaydırma ve okuma süresi (dwell_ms) takibi
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
@@ -77,17 +65,11 @@ export function VerisApp() {
   } | null>(null);
   const interactedCardsRef = useRef<Set<number>>(new Set());
 
-  const showToast = useCallback(
-    (message: string, options?: { onUndo?: () => void; durationMs?: number }) => {
-      setToast({ message, onUndo: options?.onUndo });
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = setTimeout(
-        () => setToast(null),
-        options?.durationMs ?? 3200
-      );
-    },
-    []
-  );
+  const showToast = useCallback((message: string, options?: { onUndo?: () => void; durationMs?: number }) => {
+    setToast({ message, onUndo: options?.onUndo });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), options?.durationMs ?? 3200);
+  }, []);
 
   // Tema senkronizasyonu
   useEffect(() => {
@@ -108,68 +90,62 @@ export function VerisApp() {
     });
   }
 
-  // İlk açılışta veya odak oranı değişince 50'lik paket yükle
-  const loadFeed = useCallback(
-    async (ratio: number, includeSeen = false) => {
-      setFeedLoading(true);
-      setFeedError(null);
-      try {
-        const res = await fetchFeed({
-          limit: FEED_BATCH_SIZE,
-          focusRatio: ratio,
-          includeSeen,
-        });
-        setCards(res.cards);
-        setTotalSynthesized(res.total_synthesized);
-        setPipelineRunning(Boolean(res.pipeline_running || res.refill_triggered));
-        setActiveIndex(0);
-        if (feedContainerRef.current) {
-          feedContainerRef.current.scrollTop = 0;
-        }
-      } catch (e) {
-        setFeedError(
-          e instanceof Error ? e.message : "Akış sunucusuna bağlanılamadı."
-        );
-      } finally {
-        setFeedLoading(false);
+  // İlk açılışta 50'lik paket yükle
+  const loadFeed = useCallback(async (includeSeen = false) => {
+    setFeedLoading(true);
+    setFeedError(null);
+    try {
+      const res = await fetchFeed({
+        limit: FEED_BATCH_SIZE,
+        includeSeen,
+      });
+      setCards(res.cards);
+      setTotalSynthesized(res.total_synthesized);
+      const running = Boolean(res.pipeline_running || res.refill_triggered);
+      setPipelineRunning(running);
+      setNoMoreNews(Boolean(res.no_more_news) && !running);
+      setActiveIndex(0);
+      if (feedContainerRef.current) {
+        feedContainerRef.current.scrollTop = 0;
       }
-    },
-    []
-  );
+    } catch (e) {
+      setFeedError(e instanceof Error ? e.message : "Akış sunucusuna bağlanılamadı.");
+    } finally {
+      setFeedLoading(false);
+    }
+  }, []);
 
   // Son 12 karta yaklaşılınca veya arka planda yeni kartlar üretilince mevcut akışın sonuna sessizce ekle
-  const fetchMoreCards = useCallback(
-    async (ratio: number) => {
-      if (loadingMoreRef.current) return;
-      loadingMoreRef.current = true;
-      setLoadingMore(true);
-      try {
-        const loadedIds = cardsRef.current.map((c) => c.cluster_id);
-        const res = await fetchFeed({
-          limit: FEED_BATCH_SIZE,
-          focusRatio: ratio,
-          includeSeen: false,
-          excludeIds: loadedIds,
-        });
-        setTotalSynthesized(res.total_synthesized);
-        setPipelineRunning(Boolean(res.pipeline_running || res.refill_triggered));
+  const fetchMoreCards = useCallback(async () => {
+    if (loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const loadedIds = cardsRef.current.map((c) => c.cluster_id);
+      const res = await fetchFeed({
+        limit: FEED_BATCH_SIZE,
+        includeSeen: false,
+        excludeIds: loadedIds,
+      });
+      setTotalSynthesized(res.total_synthesized);
+      const running = Boolean(res.pipeline_running || res.refill_triggered);
+      setPipelineRunning(running);
+      setNoMoreNews(Boolean(res.no_more_news) && !running);
 
-        if (res.cards.length > 0) {
-          setCards((prev) => {
-            const existing = new Set(prev.map((c) => c.cluster_id));
-            const fresh = res.cards.filter((c) => !existing.has(c.cluster_id));
-            return fresh.length > 0 ? [...prev, ...fresh] : prev;
-          });
-        }
-      } catch {
-        // sessiz geç, sonraki kaydırmada tekrar dener
-      } finally {
-        loadingMoreRef.current = false;
-        setLoadingMore(false);
+      if (res.cards.length > 0) {
+        setCards((prev) => {
+          const existing = new Set(prev.map((c) => c.cluster_id));
+          const fresh = res.cards.filter((c) => !existing.has(c.cluster_id));
+          return fresh.length > 0 ? [...prev, ...fresh] : prev;
+        });
       }
-    },
-    []
-  );
+    } catch {
+      // sessiz geç, sonraki kaydırmada tekrar dener
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, []);
 
   // Açılışta cihaz oturumunun odak seçimini kontrol et; hazırsa akışı paralel başlat
   useEffect(() => {
@@ -178,14 +154,13 @@ export function VerisApp() {
     fetchProfile()
       .then((prof) => {
         if (cancelled) return;
-        setFocusRatio(prof.focus_ratio);
         if (!prof.onboarded) {
           setNeedsOnboarding(true);
           setFeedLoading(false);
           return;
         }
         setNeedsOnboarding(false);
-        loadFeed(prof.focus_ratio, false);
+        loadFeed(false);
         fetchSavedCards("")
           .then((saved) => {
             if (!cancelled) setSavedCount(saved.total);
@@ -195,7 +170,7 @@ export function VerisApp() {
       .catch(() => {
         if (cancelled) return;
         setNeedsOnboarding(false);
-        loadFeed(0.8, false);
+        loadFeed(false);
       });
 
     return () => {
@@ -204,20 +179,9 @@ export function VerisApp() {
   }, [loadFeed]);
 
   async function handleCompleteOnboarding(focusProfileText: string) {
-    const updated = await updateProfile({ focus_profile: focusProfileText });
-    setFocusRatio(updated.focus_ratio);
+    await updateProfile({ focus_profile: focusProfileText });
     setNeedsOnboarding(false);
-    loadFeed(updated.focus_ratio, false);
-  }
-
-  // Odak ↔ Keşif sürgüsü değişince akışı yumuşak debounce ile yeniden sırala
-  const ratioDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  function handleFocusRatioChange(nextRatio: number) {
-    setFocusRatio(nextRatio);
-    if (ratioDebounceRef.current) clearTimeout(ratioDebounceRef.current);
-    ratioDebounceRef.current = setTimeout(() => {
-      loadFeed(nextRatio, false);
-    }, 350);
+    loadFeed(false);
   }
 
   // Aktif kart değiştikçe dwell kaydı (long_read / swipe_skip) + otomatik yenileme
@@ -230,8 +194,7 @@ export function VerisApp() {
     if (prevEntry && prevEntry.clusterId !== activeCard.cluster_id) {
       const dwellMs = Date.now() - prevEntry.enteredAt;
       if (!interactedCardsRef.current.has(prevEntry.clusterId) && dwellMs > 800) {
-        const action =
-          dwellMs >= LONG_READ_THRESHOLD_MS ? "long_read" : "swipe_skip";
+        const action = dwellMs >= LONG_READ_THRESHOLD_MS ? "long_read" : "swipe_skip";
         sendInteraction({
           cluster_id: prevEntry.clusterId,
           action,
@@ -248,54 +211,50 @@ export function VerisApp() {
     // Bitmeye yaklaşınca (son 12 kart) otomatik yeni 50'lik paket çek / üretimi tetikle
     const remaining = cards.length - 1 - activeIndex;
     if (remaining <= PREFETCH_REMAINING_THRESHOLD) {
-      fetchMoreCards(focusRatio);
+      fetchMoreCards();
     }
-  }, [activeIndex, activeTab, cards, focusRatio, fetchMoreCards]);
+  }, [activeIndex, activeTab, cards, fetchMoreCards]);
 
   // Arka planda yeni kartlar üretiliyorsa (veya henüz 50 karta ulaşmadıysa) F5 atmadan
   // her kart DB'ye düştüğü anda sessizce akışın sonuna ekle
   useEffect(() => {
     if (activeTab !== "feed" || needsOnboarding !== false) return;
     const fastMode = pipelineRunning || cards.length === 0;
-    const shouldPoll = fastMode || cards.length < FEED_BATCH_SIZE;
+    const shouldPoll = !noMoreNews && (fastMode || cards.length < FEED_BATCH_SIZE);
     if (!shouldPoll) return;
 
     const intervalMs = fastMode ? 3000 : 12000;
     const timer = setInterval(() => {
-      fetchMoreCards(focusRatio);
+      fetchMoreCards();
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [activeTab, needsOnboarding, pipelineRunning, cards.length, focusRatio, fetchMoreCards]);
+  }, [activeTab, needsOnboarding, pipelineRunning, noMoreNews, cards.length, fetchMoreCards]);
 
   // Akış sekmesine geri dönüldüğünde arka planda eklenen yeni kartları hemen çek (scroll bozmadan)
   useEffect(() => {
     if (activeTab === "feed" && needsOnboarding === false && !feedLoading) {
-      fetchMoreCards(focusRatio);
+      fetchMoreCards();
     }
-  }, [activeTab, needsOnboarding, feedLoading, focusRatio, fetchMoreCards]);
+  }, [activeTab, needsOnboarding, feedLoading, fetchMoreCards]);
 
   // IntersectionObserver ile ekrandaki tam kartı algıla
   useEffect(() => {
     const container = feedContainerRef.current;
     if (!container || activeTab !== "feed" || cards.length === 0) return;
 
-    const slides = Array.from(
-      container.querySelectorAll<HTMLElement>("[data-slide-index]")
-    );
+    const slides = Array.from(container.querySelectorAll<HTMLElement>("[data-slide-index]"));
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
-            const idx = Number(
-              (entry.target as HTMLElement).dataset.slideIndex
-            );
+            const idx = Number((entry.target as HTMLElement).dataset.slideIndex);
             if (!Number.isNaN(idx)) {
               setActiveIndex(idx);
             }
           }
         }
       },
-      { root: container, threshold: [0.6] }
+      { root: container, threshold: [0.6] },
     );
 
     slides.forEach((el) => observer.observe(el));
@@ -306,14 +265,9 @@ export function VerisApp() {
   useEffect(() => {
     if (activeTab !== "feed") return;
     function onKeyDown(e: KeyboardEvent) {
-      if (deepDiveCard || sourcesCard || reportCard) return;
+      if (sourcesCard || reportCard) return;
       const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT")
-      ) {
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
         return;
       }
       const container = feedContainerRef.current;
@@ -332,17 +286,13 @@ export function VerisApp() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeTab, deepDiveCard, sourcesCard, reportCard]);
+  }, [activeTab, sourcesCard, reportCard]);
 
   // Etkileşim işleyicileri
   async function handleToggleLike(card: FeedCard) {
     const nextLiked = !card.is_liked;
     interactedCardsRef.current.add(card.cluster_id);
-    setCards((prev) =>
-      prev.map((c) =>
-        c.cluster_id === card.cluster_id ? { ...c, is_liked: nextLiked } : c
-      )
-    );
+    setCards((prev) => prev.map((c) => (c.cluster_id === card.cluster_id ? { ...c, is_liked: nextLiked } : c)));
     try {
       await sendInteraction({
         cluster_id: card.cluster_id,
@@ -356,11 +306,7 @@ export function VerisApp() {
   async function handleToggleSave(card: FeedCard) {
     const nextSaved = !card.is_saved;
     interactedCardsRef.current.add(card.cluster_id);
-    setCards((prev) =>
-      prev.map((c) =>
-        c.cluster_id === card.cluster_id ? { ...c, is_saved: nextSaved } : c
-      )
-    );
+    setCards((prev) => prev.map((c) => (c.cluster_id === card.cluster_id ? { ...c, is_saved: nextSaved } : c)));
     setSavedCount((c) => Math.max(0, c + (nextSaved ? 1 : -1)));
     try {
       await sendInteraction({
@@ -368,9 +314,7 @@ export function VerisApp() {
         action: nextSaved ? "save" : "unsave",
       });
       setSavedRefreshTick((t) => t + 1);
-      showToast(
-        nextSaved ? "Kaydedilenlere eklendi." : "Kaydedilenlerden çıkarıldı."
-      );
+      showToast(nextSaved ? "Kaydedilenlere eklendi." : "Kaydedilenlerden çıkarıldı.");
     } catch {
       showToast("Kaydetme işlemi başarısız.");
     }
@@ -379,9 +323,7 @@ export function VerisApp() {
   async function handleOpenSourceUrl(clusterId: number, url: string) {
     interactedCardsRef.current.add(clusterId);
     window.open(url, "_blank", "noopener,noreferrer");
-    sendInteraction({ cluster_id: clusterId, action: "open_source" }).catch(
-      () => {}
-    );
+    sendInteraction({ cluster_id: clusterId, action: "open_source" }).catch(() => {});
   }
 
   function handleOpenSources(card: FeedCard) {
@@ -392,64 +334,68 @@ export function VerisApp() {
     }
   }
 
-  async function handleOpenDeepDive(card: FeedCard, force = false) {
-    setDeepDiveCard(card);
-    setDeepDiveError(null);
-    if (card.deep_dive_text && !force) {
-      return;
-    }
-    setDeepDiveLoading(true);
+  function fallbackCopyText(text: string): boolean {
     try {
-      const res = await fetchDeepDive(card.cluster_id, force);
-      setCards((prev) =>
-        prev.map((c) =>
-          c.cluster_id === card.cluster_id
-            ? { ...c, deep_dive_text: res.deep_dive_text }
-            : c
-        )
-      );
-      setDeepDiveCard((prev) =>
-        prev && prev.cluster_id === card.cluster_id
-          ? { ...prev, deep_dive_text: res.deep_dive_text }
-          : prev
-      );
-    } catch (e) {
-      setDeepDiveError(
-        e instanceof Error ? e.message : "Derinleştirme üretilemedi."
-      );
-    } finally {
-      setDeepDiveLoading(false);
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
     }
   }
 
   async function handleShare(card: FeedCard) {
     const primaryUrl = card.sources[0]?.url || window.location.href;
     const shareText = `${card.headline}\n${primaryUrl}`;
-    try {
-      if (typeof navigator !== "undefined" && navigator.share) {
-        await navigator.share({
-          title: card.headline,
-          text: card.headline,
-          url: primaryUrl,
-        });
-        return;
+    const shareData: ShareData = {
+      title: card.headline,
+      text: card.headline,
+      url: primaryUrl,
+    };
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        if (!navigator.canShare || navigator.canShare(shareData)) {
+          await navigator.share(shareData);
+          return;
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        // Paylaşım API hata verdiyse panoya kopyalamaya düş
       }
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    }
+
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
         await navigator.clipboard.writeText(shareText);
         showToast("Bağlantı kopyalandı.");
         return;
+      } catch {
+        // HTTP veya izin engeli varsa klasik textarea yöntemine düş
       }
-    } catch {
-      // kullanıcı paylaşım penceresini kapattıysa sessiz geç
+    }
+
+    if (fallbackCopyText(shareText)) {
+      showToast("Bağlantı kopyalandı.");
       return;
     }
     showToast("Paylaşım desteklenmiyor.");
   }
 
   function handleShowLess(card: FeedCard) {
-    const prevIdx = cardsRef.current.findIndex(
-      (c) => c.cluster_id === card.cluster_id
-    );
+    const prevIdx = cardsRef.current.findIndex((c) => c.cluster_id === card.cluster_id);
     interactedCardsRef.current.add(card.cluster_id);
     setCards((prev) => prev.filter((c) => c.cluster_id !== card.cluster_id));
 
@@ -484,11 +430,7 @@ export function VerisApp() {
     });
   }
 
-  async function handleSubmitReport(
-    clusterId: number,
-    claimId: number | null,
-    reason: string
-  ) {
+  async function handleSubmitReport(clusterId: number, claimId: number | null, reason: string) {
     await reportCardIssue(clusterId, { claim_id: claimId, reason });
     showToast("Bildiriminiz kaydedildi. Teşekkürler.");
   }
@@ -496,33 +438,22 @@ export function VerisApp() {
   async function handleQuickRunFromEmpty() {
     try {
       const status = await triggerPipelineRun();
+      setNoMoreNews(false);
+      setPipelineRunning(true);
       showToast(status.message || "Yeni haberler taranıyor...");
       setActiveTab("profile");
     } catch (e) {
-      showToast(
-        e instanceof Error ? e.message : "Boru hattı başlatılamadı."
-      );
+      showToast(e instanceof Error ? e.message : "Boru hattı başlatılamadı.");
     }
   }
 
   if (needsOnboarding === true) {
-    return (
-      <OnboardingView
-        isDark={isDark}
-        onComplete={handleCompleteOnboarding}
-      />
-    );
+    return <OnboardingView isDark={isDark} onComplete={handleCompleteOnboarding} />;
   }
 
   return (
     <div className="min-h-[100dvh]" style={{ backgroundColor: "var(--ground)" }}>
-      <TopBar
-        activeTab={activeTab}
-        focusRatio={focusRatio}
-        onFocusRatioChange={handleFocusRatioChange}
-        isDark={isDark}
-        onToggleTheme={toggleTheme}
-      />
+      <TopBar activeTab={activeTab} isDark={isDark} onToggleTheme={toggleTheme} />
 
       {/* SEKME 1: DİKEY KAYDIRMALI AKIŞ (100dvh snap-mandatory) */}
       {activeTab === "feed" && (
@@ -536,13 +467,8 @@ export function VerisApp() {
                   borderColor: "var(--border)",
                 }}
               >
-                <RefreshCw
-                  className="h-5 w-5 animate-spin"
-                  style={{ color: "var(--muted)" }}
-                />
-                <p className="text-[14px] font-medium">
-                  Akış yükleniyor...
-                </p>
+                <RefreshCw className="h-5 w-5 animate-spin" style={{ color: "var(--muted)" }} />
+                <p className="text-[14px] font-medium">Akış yükleniyor...</p>
               </div>
             </div>
           ) : feedError ? (
@@ -554,18 +480,13 @@ export function VerisApp() {
                   borderColor: "var(--border)",
                 }}
               >
-                <h1 className="text-[16px] font-semibold">
-                  Sunucuya bağlanılamadı
-                </h1>
-                <p
-                  className="mt-1.5 text-[13px]"
-                  style={{ color: "var(--muted)" }}
-                >
+                <h1 className="text-[16px] font-semibold">Sunucuya bağlanılamadı</h1>
+                <p className="mt-1.5 text-[13px]" style={{ color: "var(--muted)" }}>
                   {feedError}
                 </p>
                 <button
                   type="button"
-                  onClick={() => loadFeed(focusRatio, false)}
+                  onClick={() => loadFeed(false)}
                   className="mt-4 inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-[13px] font-medium"
                   style={{
                     backgroundColor: "var(--ink-btn)",
@@ -589,19 +510,20 @@ export function VerisApp() {
                 <h1 className="text-[17px] font-semibold">
                   {pipelineRunning
                     ? "Yeni kartlar hazırlanıyor..."
-                    : totalSynthesized > 0
-                      ? "Yeni kartlar bekleniyor"
-                      : "İlk kartlar hazırlanıyor"}
+                    : noMoreNews
+                      ? "Şu an yeni haber yok"
+                      : totalSynthesized > 0
+                        ? "Yeni kartlar bekleniyor"
+                        : "İlk kartlar hazırlanıyor"}
                 </h1>
-                <p
-                  className="mt-1.5 text-[13.5px] leading-relaxed"
-                  style={{ color: "var(--muted)" }}
-                >
+                <p className="mt-1.5 text-[13.5px] leading-relaxed" style={{ color: "var(--muted)" }}>
                   {pipelineRunning
                     ? "Yeni haberler arka planda taranıyor; hazır olan kartlar otomatik görünecek."
-                    : totalSynthesized > 0
-                      ? "Yeni haberleri hemen tarayabilir veya önceki kartlara göz atabilirsin."
-                      : "Kaynaklardan güncel haberleri toplayıp ilk kartları oluştur."}
+                    : noMoreNews
+                      ? "Güncel haberlerin tamamını gördün. Yeni haberler geldikçe burada otomatik görünecek."
+                      : totalSynthesized > 0
+                        ? "Yeni haberleri hemen tarayabilir veya önceki kartlara göz atabilirsin."
+                        : "Kaynaklardan güncel haberleri toplayıp ilk kartları oluştur."}
                 </p>
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <button
@@ -614,15 +536,13 @@ export function VerisApp() {
                       color: "var(--ink-btn-text)",
                     }}
                   >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${pipelineRunning ? "animate-spin" : ""}`}
-                    />
+                    <RefreshCw className={`h-3.5 w-3.5 ${pipelineRunning ? "animate-spin" : ""}`} />
                     {pipelineRunning ? "Hazırlanıyor..." : "Şimdi Güncelle"}
                   </button>
                   {totalSynthesized > 0 && (
                     <button
                       type="button"
-                      onClick={() => loadFeed(focusRatio, true)}
+                      onClick={() => loadFeed(true)}
                       className="inline-flex items-center gap-1.5 rounded-md border px-4 py-2 text-[13px] font-medium"
                       style={{
                         borderColor: "var(--border)",
@@ -646,16 +566,11 @@ export function VerisApp() {
             >
               <div className="mx-auto flex w-full max-w-[580px] flex-col gap-3 px-3 pt-[60px] pb-[70px] sm:px-4">
                 {cards.map((card, idx) => (
-                  <div
-                    key={card.cluster_id}
-                    data-slide-index={idx}
-                    className="veris-snap-slide"
-                  >
+                  <div key={card.cluster_id} data-slide-index={idx} className="veris-snap-slide">
                     <FeedCardView
                       card={card}
                       isLeadCard={idx === 0}
                       showSwipeHint={idx === 0 && !hasScrolled && cards.length > 1}
-                      onOpenDeepDive={(c) => handleOpenDeepDive(c, false)}
                       onOpenSources={handleOpenSources}
                       onOpenReport={(c) => setReportCard(c)}
                       onToggleLike={handleToggleLike}
@@ -665,7 +580,7 @@ export function VerisApp() {
                     />
                   </div>
                 ))}
-                {(pipelineRunning || loadingMore) && (
+                {pipelineRunning || loadingMore ? (
                   <div className="veris-snap-slide flex items-center justify-center">
                     <div
                       className="flex items-center gap-2.5 rounded-xl border px-5 py-4 text-[13.5px]"
@@ -679,7 +594,23 @@ export function VerisApp() {
                       <span>Yeni haberler hazırlanıyor...</span>
                     </div>
                   </div>
-                )}
+                ) : noMoreNews ? (
+                  <div className="veris-snap-slide flex items-center justify-center">
+                    <div
+                      className="rounded-xl border px-6 py-5 text-center text-[13.5px]"
+                      style={{
+                        backgroundColor: "var(--surface)",
+                        borderColor: "var(--border)",
+                        color: "var(--muted)",
+                      }}
+                    >
+                      <p className="font-medium" style={{ color: "var(--text)" }}>
+                        Şu an yeni haber yok
+                      </p>
+                      <p className="mt-1">Güncel haberlerin tamamını gördün.</p>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </div>
           )}
@@ -690,7 +621,6 @@ export function VerisApp() {
       {activeTab === "saved" && (
         <SavedTab
           refreshTrigger={savedRefreshTick}
-          onOpenDeepDive={(c) => handleOpenDeepDive(c, false)}
           onOpenSources={handleOpenSources}
           onUnsave={handleToggleSave}
           onSavedCountChange={setSavedCount}
@@ -700,55 +630,30 @@ export function VerisApp() {
       {/* SEKME 3: ODAK & KAYNAKLAR */}
       {activeTab === "profile" && (
         <ProfileTab
-          onProfileSaved={(newRatio) => {
-            setFocusRatio(newRatio);
-            loadFeed(newRatio, false);
+          onProfileSaved={() => {
+            loadFeed(false);
           }}
           onPipelineStarted={() => {
+            setNoMoreNews(false);
             setPipelineRunning(true);
           }}
           onPipelineProgress={() => {
-            fetchMoreCards(focusRatio);
+            fetchMoreCards();
           }}
           onPipelineCompleted={() => {
             setPipelineRunning(false);
-            fetchMoreCards(focusRatio);
+            fetchMoreCards();
           }}
           onToast={showToast}
         />
       )}
 
-      <BottomNav
-        activeTab={activeTab}
-        onChangeTab={setActiveTab}
-        savedCount={savedCount}
-      />
+      <BottomNav activeTab={activeTab} onChangeTab={setActiveTab} savedCount={savedCount} />
 
       {/* ÇEKMECELER */}
-      <DeepDiveDrawer
-        card={deepDiveCard}
-        loading={deepDiveLoading}
-        error={deepDiveError}
-        onClose={() => setDeepDiveCard(null)}
-        onRegenerate={(cid) => {
-          const target =
-            cards.find((c) => c.cluster_id === cid) || deepDiveCard;
-          if (target) handleOpenDeepDive(target, true);
-        }}
-        onOpenSourceUrl={handleOpenSourceUrl}
-      />
+      <SourcesDrawer card={sourcesCard} onClose={() => setSourcesCard(null)} onOpenSourceUrl={handleOpenSourceUrl} />
 
-      <SourcesDrawer
-        card={sourcesCard}
-        onClose={() => setSourcesCard(null)}
-        onOpenSourceUrl={handleOpenSourceUrl}
-      />
-
-      <ReportDrawer
-        card={reportCard}
-        onClose={() => setReportCard(null)}
-        onSubmit={handleSubmitReport}
-      />
+      <ReportDrawer card={reportCard} onClose={() => setReportCard(null)} onSubmit={handleSubmitReport} />
 
       {/* Sakin Alt Bildirim Şeridi (isteğe bağlı Geri Al) */}
       {toast && (

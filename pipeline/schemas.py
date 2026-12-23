@@ -71,36 +71,3 @@ class FactSynthesis(BaseModel):
         if isinstance(v, list) and len(v) > 4:
             return v[:4]
         return v
-
-
-class RepairSynthesis(BaseModel):
-    """Başarısız başlık veya iddialar için 1 tekrar haklı düzeltme şeması."""
-
-    headline: str
-    claims: list[ClaimItem] = Field(min_length=1, max_length=4)
-
-    @field_validator("claims", mode="before")
-    @classmethod
-    def clamp_claims(cls, v: Any) -> Any:
-        if isinstance(v, list) and len(v) > 4:
-            return v[:4]
-        return v
-
-
-class DeepDiveSynthesis(BaseModel):
-    """Kart açıldığında kaynak metinlere dayalı isteğe bağlı Analitik Derinleştirme."""
-
-    technical_context: str = Field(
-        description="Kaynak metinlere dayanan teknik bağlam ve arka plan (2-4 cümle)."
-    )
-    confirmed_details: list[str] = Field(
-        default_factory=list,
-        description="Kaynak metinlerde geçen ek somut teknik detaylar (en fazla 4 madde).",
-    )
-    open_questions: list[str] = Field(
-        default_factory=list,
-        description="Kaynaklarda henüz netleşmemiş veya belirtilmemiş noktalar (en fazla 3 madde).",
-    )
-    domain_takeaway: str = Field(
-        description="Kullanıcının odak profili için abartısız, kaynak sınırları içinde teknik değerlendirme."
-    )

@@ -14,10 +14,9 @@ import numpy as np
 from sentence_transformers import SentenceTransformer
 
 from pipeline.config import (
+    CATEGORY_EMBEDDING_EXPANSIONS,
     EMA_ALPHA,
     FOCUS_RATIO,
-    FOCUS_RATIO_MAX,
-    FOCUS_RATIO_MIN,
     INTERACTION_WEIGHTS,
     MIN_RELEVANCE_SCORE,
     ROUNDUP_PENALTY,
@@ -26,6 +25,39 @@ from pipeline.config import (
 )
 from pipeline.schemas import EventCluster
 from pipeline.utils import encode_texts, is_roundup_item
+
+
+def expand_profile_texts(profile_text: str) -> list[str]:
+    """Hazır kategorileri TR+EN anahtar kelimelerle genişletir; serbest metni korur."""
+    raw = (profile_text or "").strip()
+    if not raw:
+        return []
+
+    tr_parts: list[str] = []
+    en_parts: list[str] = []
+    custom_parts: list[str] = []
+
+    for segment in raw.split("."):
+        for token in segment.split(","):
+            tok = token.strip()
+            if not tok:
+                continue
+            exp = CATEGORY_EMBEDDING_EXPANSIONS.get(tok)
+            if exp is not None:
+                tr_parts.append(exp[0])
+                en_parts.append(exp[1])
+            else:
+                custom_parts.append(tok)
+
+    if not tr_parts:
+        return [raw]
+
+    if custom_parts:
+        custom_str = ", ".join(custom_parts)
+        tr_parts.append(custom_str)
+        en_parts.append(custom_str)
+
+    return [", ".join(tr_parts), ", ".join(en_parts)]
 
 
 def apply_interaction_ema(
@@ -81,24 +113,19 @@ def build_user_profile_vector(
     return vec
 
 
-def clamp_focus_ratio(focus_ratio: float) -> float:
-    return max(FOCUS_RATIO_MIN, min(FOCUS_RATIO_MAX, float(focus_ratio)))
-
-
 def rank_clusters_mmr(
     clusters: Sequence[EventCluster],
     user_vec: np.ndarray,
     seen_cluster_ids: set[int] | None = None,
     top_k: int = TOP_K_CARDS,
-    focus_ratio: float = FOCUS_RATIO,
 ) -> tuple[list[EventCluster], dict[str, Any]]:
     """
     Görülen kartları eler, MIN_RELEVANCE_SCORE kapısını uygular, min-max normalize
     alaka + güncellik + çoklu kaynak bonusu - roundup cezası - aynı kaynak tekrar cezası
-    ile kullanıcıya özel MMR sıralaması yapar.
+    ile sabit FOCUS_RATIO oranında MMR sıralaması yapar.
     """
     now_ts = time.time()
-    effective_focus = clamp_focus_ratio(focus_ratio)
+    effective_focus = FOCUS_RATIO
     seen_ids = seen_cluster_ids or set()
     active_clusters = [c for c in clusters if c.cluster_id not in seen_ids]
 
@@ -116,13 +143,26 @@ def rank_clusters_mmr(
     for cl in active_clusters:
         cl.relevance_score = float(np.dot(user_vec, cl.centroid))
 
-    eligible = [c for c in active_clusters if c.relevance_score >= MIN_RELEVANCE_SCORE]
-    filtered_out_count = len(active_clusters) - len(eligible)
-    if len(eligible) < top_k:
-        eligible = sorted(
-            active_clusters, key=lambda c: c.relevance_score, reverse=True
-        )[: max(top_k, len(eligible))]
+    has_user_vec = float(np.linalg.norm(user_vec)) > 0.0
+    if has_user_vec:
+        eligible = [
+            c for c in active_clusters if c.relevance_score >= MIN_RELEVANCE_SCORE
+        ]
         filtered_out_count = len(active_clusters) - len(eligible)
+    else:
+        eligible = list(active_clusters)
+        filtered_out_count = 0
+
+    if not eligible:
+        return [], {
+            "bilingual_profile_used": True,
+            "focus_ratio": effective_focus,
+            "min_relevance_gate": MIN_RELEVANCE_SCORE,
+            "eligible_count": 0,
+            "filtered_out_count": filtered_out_count,
+            "relevance_range": [0.0, 0.0],
+            "selected_trace": [],
+        }
 
     rel_vals = [c.relevance_score for c in eligible]
     rel_min, rel_max = min(rel_vals), max(rel_vals)

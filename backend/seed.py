@@ -12,9 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.models import SourceModel, UserModel
 from pipeline.config import (
     DEFAULT_RSS_FEEDS,
-    DEFAULT_USER_FOCUS_PROFILE_EN,
     DEFAULT_USER_FOCUS_PROFILE_TR,
-    FOCUS_RATIO,
     HN_ALGOLIA_RECENT_URL,
     HN_ALGOLIA_URL,
 )
@@ -31,10 +29,9 @@ def sanitize_device_id(raw: str | None) -> str | None:
     return cleaned if _DEVICE_ID_RE.match(cleaned) else None
 
 
-def _compute_profile_embedding(profile_tr: str, profile_en: str) -> list[float]:
+def _compute_profile_embedding(profile_tr: str) -> list[float]:
     embedder = get_embedder()
-    texts = [t for t in (profile_tr, profile_en) if t and t.strip()]
-    vec = build_user_profile_vector(embedder, texts)
+    vec = build_user_profile_vector(embedder, [profile_tr])
     return [float(x) for x in vec.tolist()]
 
 
@@ -42,38 +39,19 @@ async def ensure_default_sources(session: AsyncSession) -> int:
     existing_urls = set(
         (await session.execute(select(SourceModel.url))).scalars().all()
     )
-    desired_sources = [
-        (name, "rss", url) for name, url in DEFAULT_RSS_FEEDS
-    ] + [
+    desired_sources = [(name, "rss", url) for name, url in DEFAULT_RSS_FEEDS] + [
         ("Hacker News", "hn_algolia", HN_ALGOLIA_URL),
         ("Hacker News Popular", "hn_algolia", HN_ALGOLIA_RECENT_URL),
     ]
 
-    old_hn_url = "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=10"
-    changed = False
-    if old_hn_url in existing_urls and HN_ALGOLIA_URL not in existing_urls:
-        old_row = (
-            await session.execute(
-                select(SourceModel).where(SourceModel.url == old_hn_url)
-            )
-        ).scalar_one_or_none()
-        if old_row is not None:
-            old_row.url = HN_ALGOLIA_URL
-            existing_urls.discard(old_hn_url)
-            existing_urls.add(HN_ALGOLIA_URL)
-            changed = True
-
     created_sources = 0
     for name, src_type, url in desired_sources:
         if url not in existing_urls:
-            session.add(
-                SourceModel(name=name, type=src_type, url=url, is_active=True)
-            )
+            session.add(SourceModel(name=name, type=src_type, url=url, is_active=True))
             existing_urls.add(url)
             created_sources += 1
-            changed = True
 
-    if changed:
+    if created_sources:
         await session.commit()
     return created_sources
 
@@ -98,9 +76,7 @@ async def ensure_default_seed(
             device_id=None,
             onboarded=True,
             focus_profile_tr=DEFAULT_USER_FOCUS_PROFILE_TR,
-            focus_profile_en=DEFAULT_USER_FOCUS_PROFILE_EN,
             profile_embedding=None,
-            focus_ratio=FOCUS_RATIO,
         )
         session.add(user)
         await session.commit()
@@ -110,7 +86,6 @@ async def ensure_default_seed(
         emb = await asyncio.to_thread(
             _compute_profile_embedding,
             user.focus_profile_tr,
-            user.focus_profile_en,
         )
         user.profile_embedding = emb
         await session.commit()
@@ -132,9 +107,7 @@ async def get_or_create_device_user(
         return user
 
     user = (
-        await session.execute(
-            select(UserModel).where(UserModel.device_id == device_id)
-        )
+        await session.execute(select(UserModel).where(UserModel.device_id == device_id))
     ).scalar_one_or_none()
     if user is not None:
         return user
@@ -146,17 +119,12 @@ async def get_or_create_device_user(
             device_id=device_id,
             onboarded=False,
             focus_profile_tr="",
-            focus_profile_en="",
-            focus_ratio=FOCUS_RATIO,
         )
         .on_conflict_do_nothing(index_elements=["device_id"])
     )
     await session.execute(stmt)
     await session.commit()
 
-    user = (
-        await session.execute(
-            select(UserModel).where(UserModel.device_id == device_id)
-        )
+    return (
+        await session.execute(select(UserModel).where(UserModel.device_id == device_id))
     ).scalar_one()
-    return user

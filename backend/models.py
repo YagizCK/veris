@@ -1,5 +1,5 @@
 """
-VERIS PostgreSQL + pgvector (HNSW) + Full-Text Search (tsvector GIN) ORM modelleri.
+VERIS PostgreSQL + pgvector (HNSW) ORM modelleri.
 """
 
 from __future__ import annotations
@@ -17,14 +17,13 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database import Base
-from pipeline.config import EMBEDDING_DIM, FOCUS_RATIO
+from pipeline.config import EMBEDDING_DIM
 
 
 class SourceModel(Base):
@@ -54,15 +53,10 @@ class EventClusterModel(Base):
             postgresql_with={"m": 16, "ef_construction": 64},
             postgresql_ops={"centroid": "vector_cosine_ops"},
         ),
-        Index(
-            "ix_event_clusters_fts_vector",
-            "fts_vector",
-            postgresql_using="gin",
-        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    centroid: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIM), nullable=False)
+    centroid: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
     entities: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     latest_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
@@ -80,7 +74,6 @@ class EventClusterModel(Base):
     verification_meta: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB, nullable=True
     )
-    fts_vector: Mapped[Any | None] = mapped_column(TSVECTOR, nullable=True)
 
     synthesized_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -104,9 +97,6 @@ class EventClusterModel(Base):
         cascade="all, delete-orphan",
         order_by="ClusterClaimModel.position.asc()",
     )
-    implications: Mapped[list[UserImplicationModel]] = relationship(
-        back_populates="cluster", cascade="all, delete-orphan"
-    )
     interactions: Mapped[list[UserInteractionModel]] = relationship(
         back_populates="cluster", cascade="all, delete-orphan"
     )
@@ -117,19 +107,13 @@ class EventClusterModel(Base):
 
 class RawItemModel(Base):
     __tablename__ = "raw_items"
-    __table_args__ = (
-        Index(
-            "ix_raw_items_embedding_hnsw",
-            "embedding",
-            postgresql_using="hnsw",
-            postgresql_with={"m": 16, "ef_construction": 64},
-            postgresql_ops={"embedding": "vector_cosine_ops"},
-        ),
-    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     source_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("sources.id", ondelete="CASCADE"), nullable=False, index=True
+        Integer,
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     cluster_id: Mapped[int | None] = mapped_column(
         Integer,
@@ -151,17 +135,13 @@ class RawItemModel(Base):
         DateTime(timezone=True), nullable=False, index=True
     )
     entities: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
-    embedding: Mapped[Any | None] = mapped_column(
-        Vector(EMBEDDING_DIM), nullable=True
-    )
+    embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     source: Mapped[SourceModel] = relationship(back_populates="raw_items")
-    cluster: Mapped[EventClusterModel | None] = relationship(
-        back_populates="raw_items"
-    )
+    cluster: Mapped[EventClusterModel | None] = relationship(back_populates="raw_items")
 
 
 class ClusterClaimModel(Base):
@@ -198,16 +178,10 @@ class UserModel(Base):
     device_id: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True, index=True
     )
-    onboarded: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False
-    )
+    onboarded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     focus_profile_tr: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    focus_profile_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
     profile_embedding: Mapped[Any | None] = mapped_column(
         Vector(EMBEDDING_DIM), nullable=True
-    )
-    focus_ratio: Mapped[float] = mapped_column(
-        Float, nullable=False, default=FOCUS_RATIO
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -220,9 +194,6 @@ class UserModel(Base):
     )
 
     interactions: Mapped[list[UserInteractionModel]] = relationship(
-        back_populates="user", cascade="all, delete-orphan"
-    )
-    implications: Mapped[list[UserImplicationModel]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
     feedback_reports: Mapped[list[FeedbackReportModel]] = relationship(
@@ -253,32 +224,6 @@ class UserInteractionModel(Base):
     cluster: Mapped[EventClusterModel] = relationship(back_populates="interactions")
 
 
-class UserImplicationModel(Base):
-    __tablename__ = "user_implications"
-    __table_args__ = (
-        UniqueConstraint("user_id", "cluster_id", name="uq_user_implications_user_cluster"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    cluster_id: Mapped[int] = mapped_column(
-        Integer,
-        ForeignKey("event_clusters.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    practical_implication: Mapped[str | None] = mapped_column(Text, nullable=True)
-    deep_dive_text: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-
-    user: Mapped[UserModel] = relationship(back_populates="implications")
-    cluster: Mapped[EventClusterModel] = relationship(back_populates="implications")
-
-
 class FeedbackReportModel(Base):
     __tablename__ = "feedback_reports"
 
@@ -304,6 +249,4 @@ class FeedbackReportModel(Base):
     )
 
     user: Mapped[UserModel] = relationship(back_populates="feedback_reports")
-    cluster: Mapped[EventClusterModel] = relationship(
-        back_populates="feedback_reports"
-    )
+    cluster: Mapped[EventClusterModel] = relationship(back_populates="feedback_reports")

@@ -1,7 +1,7 @@
 {
   "name": "VERIS",
   "short_name": "VERIS",
-  "description": "Gürültüsüz, kişisel teknoloji ve bilim akışı.",
+  "description": "Doğrulanmış, gürültüsüz ve kişisel haber akışı.",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",

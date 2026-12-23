@@ -5,24 +5,19 @@ metin pencereleme, embedding kodlama, makale çekme ve OpenAI SDK LLM çağrıs�
 
 from __future__ import annotations
 
-import os
 import re
-import time
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
 import numpy as np
 import trafilatura
-from openai import OpenAIError
 from sentence_transformers import SentenceTransformer
 
 from pipeline.config import (
     BLOCK_PAGE_PATTERNS,
     BLOCKED_DOMAINS,
-    DISABLE_THINKING,
     EMBEDDING_MODEL,
-    LLM_MODEL,
     ROUNDUP_PATTERNS,
     TRACKING_QUERY_PREFIXES,
 )
@@ -214,12 +209,11 @@ def create_llm_client(
     provider: str | None = None,
     model: str | None = None,
     disable_thinking: bool | None = None,
-    config_override: dict[str, Any] | None = None,
 ) -> Any:
     """Seçilen sağlayıcıya (local, google_genai, openai, anthropic, openrouter, custom) göre LLM istemcisi oluşturur."""
     from pipeline.llm import VerisLLMClient, resolve_llm_config
 
-    override: dict[str, Any] = dict(config_override or {})
+    override: dict[str, Any] = {}
     if provider is not None:
         override["provider"] = provider
     if model is not None:
@@ -235,16 +229,6 @@ def create_llm_client(
     return VerisLLMClient(cfg)
 
 
-def _clean_json_output(raw: str) -> str:
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "{}").strip())
-    if not cleaned.startswith("{"):
-        start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            cleaned = cleaned[start : end + 1]
-    return cleaned
-
-
 def call_llm_json(
     client: Any,
     system_prompt: str,
@@ -253,47 +237,11 @@ def call_llm_json(
     model: str | None = None,
     disable_thinking: bool | None = None,
 ) -> tuple[str, float, bool]:
-    """VerisLLMClient veya ham OpenAI istemcisiyle JSON çıktısı üretir."""
-    if hasattr(client, "generate_json"):
-        return client.generate_json(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            temperature=temperature,
-            model=model,
-            disable_thinking=disable_thinking,
-        )
-
-    active_model = model or os.getenv("LLM_MODEL", LLM_MODEL)
-    should_disable_thinking = (
-        DISABLE_THINKING
-        if disable_thinking is None
-        else disable_thinking
+    """VerisLLMClient üzerinden JSON çıktısı üretir."""
+    return client.generate_json(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=temperature,
+        model=model,
+        disable_thinking=disable_thinking,
     )
-
-    request_kwargs: dict[str, Any] = {
-        "model": active_model,
-        "temperature": temperature,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    t0 = time.time()
-    thinking_disabled_applied = False
-    if should_disable_thinking:
-        try:
-            resp = client.chat.completions.create(
-                **request_kwargs,
-                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
-            )
-            thinking_disabled_applied = True
-        except (OpenAIError, TypeError, ValueError):
-            resp = client.chat.completions.create(**request_kwargs)
-    else:
-        resp = client.chat.completions.create(**request_kwargs)
-
-    elapsed = round(time.time() - t0, 3)
-    raw = resp.choices[0].message.content or "{}"
-    cleaned = _clean_json_output(raw)
-    return cleaned, elapsed, thinking_disabled_applied

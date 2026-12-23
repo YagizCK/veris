@@ -104,16 +104,16 @@ def match_item_to_active_clusters(
     (son 72 saatlik top-10) aktif küme adaylarıyla eşleştirir.
     CLUSTER_THRESHOLD (0.68) üzerinde en yüksek hibrit skoru veren kümeyi döner.
     """
-    assert item.embedding is not None, "NewsItem.embedding kümelemeden önce hesaplanmalıdır."
+    assert item.embedding is not None, (
+        "NewsItem.embedding kümelemeden önce hesaplanmalıdır."
+    )
 
     best_cluster: EventCluster | None = None
     best_score = -1.0
     best_metrics: dict[str, Any] = {}
 
     for cl in candidate_clusters:
-        existing_embs = [
-            x.embedding for x in cl.items if x.embedding is not None
-        ]
+        existing_embs = [x.embedding for x in cl.items if x.embedding is not None]
         if not existing_embs:
             existing_embs = [cl.centroid]
 
@@ -133,7 +133,9 @@ def match_item_to_active_clusters(
         if raw_score > best_score:
             best_score = raw_score
             best_cluster = cl
-            best_metrics = {k: v for k, v in metrics.items() if k != "_raw_hybrid_score"}
+            best_metrics = {
+                k: v for k, v in metrics.items() if k != "_raw_hybrid_score"
+            }
 
     if best_cluster is not None and best_score >= CLUSTER_THRESHOLD:
         return best_cluster, best_metrics
@@ -145,7 +147,12 @@ def cluster_items(
 ) -> tuple[list[EventCluster], dict[str, Any]]:
     """Toplu (in-memory) kümeleme; veris_pipeline.py ile birebir aynı sonucu üretir."""
     if not items:
-        return [], {"input_items": 0, "total_clusters": 0, "multi_source_count": 0, "merge_logs": []}
+        return [], {
+            "input_items": 0,
+            "total_clusters": 0,
+            "multi_source_count": 0,
+            "merge_logs": [],
+        }
 
     embed_items(items, embedder)
 

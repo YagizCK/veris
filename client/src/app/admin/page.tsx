@@ -1,14 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  ExternalLink,
-  Plus,
-  RefreshCw,
-  ShieldAlert,
-  Trash2,
-  X,
-} from "lucide-react";
+import { ExternalLink, Plus, RefreshCw, Trash2, X } from "lucide-react";
 
 const STATUS_LABELS: Record<string, string> = {
   idle: "Hazır",
@@ -39,17 +32,6 @@ interface AdminSourceHealth {
   skipped?: number;
   error?: string | null;
   checked_at?: string;
-}
-
-interface AdminEvalSummary {
-  precision: number;
-  recall: number;
-  f1: number;
-  tp: number;
-  fp: number;
-  tn: number;
-  fn: number;
-  samples_count?: number;
 }
 
 interface AdminReport {
@@ -143,7 +125,6 @@ interface AdminOverview {
   };
   sources: AdminSource[];
   source_health?: Record<string, AdminSourceHealth>;
-  latest_eval?: AdminEvalSummary | null;
   reports: AdminReport[];
   recent_clusters: AdminCluster[];
 }
@@ -151,7 +132,6 @@ interface AdminOverview {
 export default function AdminPage() {
   const [data, setData] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
-  const [forbidden, setForbidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runningPipeline, setRunningPipeline] = useState(false);
 
@@ -160,9 +140,7 @@ export default function AdminPage() {
   const [newType, setNewType] = useState<"rss" | "hn_algolia">("rss");
 
   // Kanıt & kümeleme detay çekmecesi
-  const [selectedClusterId, setSelectedClusterId] = useState<number | null>(
-    null
-  );
+  const [selectedClusterId, setSelectedClusterId] = useState<number | null>(null);
   const [detail, setDetail] = useState<AdminClusterDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
@@ -171,11 +149,6 @@ export default function AdminPage() {
     setError(null);
     try {
       const res = await fetch("/api/admin/overview", { cache: "no-store" });
-      if (res.status === 403) {
-        setForbidden(true);
-        setLoading(false);
-        return;
-      }
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -270,31 +243,6 @@ export default function AdminPage() {
     await loadOverview();
   }
 
-  if (forbidden) {
-    return (
-      <main className="mx-auto flex min-h-[100dvh] max-w-[480px] flex-col justify-center px-6 text-center">
-        <div
-          className="rounded-xl border p-8"
-          style={{
-            backgroundColor: "var(--surface)",
-            borderColor: "var(--border)",
-          }}
-        >
-          <ShieldAlert
-            className="mx-auto h-8 w-8"
-            style={{ color: "var(--muted)" }}
-          />
-          <h1 className="mt-3 text-[18px] font-semibold">
-            403 — Erişim Reddedildi
-          </h1>
-          <p className="mt-1.5 text-[13.5px]" style={{ color: "var(--muted)" }}>
-            Yönetici paneline yalnızca sunucu IP adresinden erişilebilir.
-          </p>
-        </div>
-      </main>
-    );
-  }
-
   if (loading && !data) {
     return (
       <main className="mx-auto max-w-[960px] px-4 py-10">
@@ -316,15 +264,12 @@ export default function AdminPage() {
   if (!data) return null;
 
   const healthMap = data.source_health || {};
-  const ev = data.latest_eval;
 
   return (
     <main className="mx-auto max-w-[1040px] space-y-6 px-4 py-8 sm:px-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[24px] font-semibold tracking-tight">
-            VERIS Yönetici Paneli
-          </h1>
+          <h1 className="text-[24px] font-semibold tracking-tight">VERIS Yönetici Paneli</h1>
           <p className="mt-1 text-[13.5px]" style={{ color: "var(--muted)" }}>
             LLM: {data.stats.llm_provider} / {data.stats.llm_model} · Kümeleme:{" "}
             {data.stats.enable_clustering ? "Açık" : "Kapalı"} · Doğrulama:{" "}
@@ -355,9 +300,7 @@ export default function AdminPage() {
               color: "var(--ink-btn-text)",
             }}
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${runningPipeline ? "animate-spin" : ""}`}
-            />
+            <RefreshCw className={`h-3.5 w-3.5 ${runningPipeline ? "animate-spin" : ""}`} />
             Şimdi Tara & Üret
           </button>
         </div>
@@ -373,71 +316,15 @@ export default function AdminPage() {
       >
         <div className="grid grid-cols-2 gap-px sm:grid-cols-4">
           <MetricCell label="Yayında Kart" value={data.stats.visible_cards} />
-          <MetricCell
-            label="Elenen Düşük Güvenli"
-            value={data.stats.hidden_low_trust_cards}
-          />
+          <MetricCell label="Elenen Düşük Güvenli" value={data.stats.hidden_low_trust_cards} />
           <MetricCell label="Cihaz Oturumu" value={data.stats.active_devices} />
           <MetricCell label="Açık Rapor" value={data.stats.open_reports} />
           <MetricCell label="Ham Haber" value={data.stats.raw_items} />
           <MetricCell label="Olay Kümesi" value={data.stats.event_clusters} />
           <MetricCell label="Etkileşim" value={data.stats.interactions} />
-          <MetricCell
-            label="Durum"
-            value={formatPipelineStatusTr(data.pipeline_status?.status)}
-            isText
-          />
+          <MetricCell label="Durum" value={formatPipelineStatusTr(data.pipeline_status?.status)} isText />
         </div>
       </section>
-
-      {/* Halüsinasyon Değerlendirme Özeti (eval/run_eval.py) */}
-      {ev && (
-        <section
-          className="rounded-xl border p-4 sm:p-5"
-          style={{
-            backgroundColor: "var(--surface)",
-            borderColor: "var(--border)",
-          }}
-        >
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-[16px] font-semibold">
-              Sentetik Halüsinasyon Değerlendirmesi
-            </h2>
-            <span
-              className="tabular-nums text-[13px]"
-              style={{ color: "var(--muted)" }}
-            >
-              TP={ev.tp} · FP={ev.fp} · TN={ev.tn} · FN={ev.fn}
-            </span>
-          </div>
-          <div className="mt-3 grid grid-cols-3 gap-3">
-            <div>
-              <div className="text-[13px]" style={{ color: "var(--muted)" }}>
-                Precision
-              </div>
-              <div className="tabular-nums text-[22px] font-semibold">
-                {Number(ev.precision).toFixed(3)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[13px]" style={{ color: "var(--muted)" }}>
-                Recall
-              </div>
-              <div className="tabular-nums text-[22px] font-semibold">
-                {Number(ev.recall).toFixed(3)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[13px]" style={{ color: "var(--muted)" }}>
-                F1 Skoru
-              </div>
-              <div className="tabular-nums text-[22px] font-semibold">
-                {Number(ev.f1).toFixed(3)}
-              </div>
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* Geri Bildirim Raporları */}
       <section
@@ -447,9 +334,7 @@ export default function AdminPage() {
           borderColor: "var(--border)",
         }}
       >
-        <h2 className="text-[16px] font-semibold">
-          Kullanıcı Sorun Bildirimleri ({data.reports.length})
-        </h2>
+        <h2 className="text-[16px] font-semibold">Kullanıcı Sorun Bildirimleri ({data.reports.length})</h2>
         {data.reports.length === 0 ? (
           <p className="mt-2 text-[13.5px]" style={{ color: "var(--muted)" }}>
             Açık bildirim yok.
@@ -470,14 +355,9 @@ export default function AdminPage() {
                   >
                     {rep.headline}
                   </button>
-                  <div
-                    className="tabular-nums mt-0.5 text-[13px]"
-                    style={{ color: "var(--muted)" }}
-                  >
+                  <div className="tabular-nums mt-0.5 text-[13px]" style={{ color: "var(--muted)" }}>
                     {rep.reason} · Skor:{" "}
-                    {rep.trust_score_at_report !== null
-                      ? rep.trust_score_at_report.toFixed(2)
-                      : "-"}
+                    {rep.trust_score_at_report !== null ? rep.trust_score_at_report.toFixed(2) : "-"}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -516,15 +396,13 @@ export default function AdminPage() {
         }}
       >
         <h2 className="text-[16px] font-semibold">
-          Kaynaklar ({data.sources.filter((s) => s.is_active).length}/
-          {data.sources.length} aktif)
+          Kaynaklar ({data.sources.filter((s) => s.is_active).length}/{data.sources.length} aktif)
         </h2>
 
         <div className="mt-3 divide-y" style={{ borderColor: "var(--rule)" }}>
           {data.sources.map((src) => {
             const h = healthMap[src.url] || healthMap[src.name];
-            const httpOk =
-              h && typeof h.http_status === "number" && h.http_status < 400;
+            const httpOk = h && typeof h.http_status === "number" && h.http_status < 400;
             return (
               <div
                 key={src.id}
@@ -534,22 +412,15 @@ export default function AdminPage() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{src.name}</span>
-                    <span
-                      className="text-[12px]"
-                      style={{ color: "var(--muted)" }}
-                    >
+                    <span className="text-[12px]" style={{ color: "var(--muted)" }}>
                       {src.type}
                     </span>
                     {h && (
                       <span
                         className="tabular-nums rounded px-1.5 py-0.5 text-[11.5px] font-medium"
                         style={{
-                          backgroundColor: httpOk
-                            ? "var(--trust-high-bg)"
-                            : "var(--trust-warn-bg)",
-                          color: httpOk
-                            ? "var(--trust-high-ink)"
-                            : "var(--trust-warn-ink)",
+                          backgroundColor: httpOk ? "var(--trust-high-bg)" : "var(--trust-warn-bg)",
+                          color: httpOk ? "var(--trust-high-ink)" : "var(--trust-warn-ink)",
                         }}
                       >
                         {h.http_status ? `HTTP ${h.http_status}` : "Hata"}
@@ -557,10 +428,7 @@ export default function AdminPage() {
                       </span>
                     )}
                   </div>
-                  <div
-                    className="truncate text-[13px]"
-                    style={{ color: "var(--muted)" }}
-                  >
+                  <div className="truncate text-[13px]" style={{ color: "var(--muted)" }}>
                     {src.url}
                   </div>
                 </div>
@@ -573,9 +441,7 @@ export default function AdminPage() {
                     onClick={() => handleToggleSource(src.id, !src.is_active)}
                     className="inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors"
                     style={{
-                      backgroundColor: src.is_active
-                        ? "var(--toggle-on)"
-                        : "var(--control)",
+                      backgroundColor: src.is_active ? "var(--toggle-on)" : "var(--control)",
                     }}
                   >
                     <span
@@ -618,9 +484,7 @@ export default function AdminPage() {
           />
           <select
             value={newType}
-            onChange={(e) =>
-              setNewType(e.target.value as "rss" | "hn_algolia")
-            }
+            onChange={(e) => setNewType(e.target.value as "rss" | "hn_algolia")}
             aria-label="Kaynak türü"
             className="rounded-md border px-2.5 py-2 text-[13.5px]"
             style={{
@@ -666,9 +530,7 @@ export default function AdminPage() {
         }}
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[16px] font-semibold">
-            Son Kartlar ve Doğrulama Durumu ({data.recent_clusters.length})
-          </h2>
+          <h2 className="text-[16px] font-semibold">Son Kartlar ve Doğrulama Durumu ({data.recent_clusters.length})</h2>
           <span className="text-[13px]" style={{ color: "var(--muted)" }}>
             Kanıtları görmek için başlığa tıkla
           </span>
@@ -678,10 +540,7 @@ export default function AdminPage() {
         <div className="mt-3 hidden overflow-x-auto sm:block">
           <table className="w-full text-left text-[13.5px]">
             <thead>
-              <tr
-                className="border-b text-[12.5px]"
-                style={{ borderColor: "var(--border)", color: "var(--muted)" }}
-              >
+              <tr className="border-b text-[12.5px]" style={{ borderColor: "var(--border)", color: "var(--muted)" }}>
                 <th className="py-2.5 pr-4 font-medium">Başlık</th>
                 <th className="py-2.5 px-3 text-right font-medium">Kaynak</th>
                 <th className="py-2.5 px-3 text-right font-medium">Skor</th>
@@ -702,28 +561,17 @@ export default function AdminPage() {
                       {cl.headline}
                     </button>
                   </td>
-                  <td
-                    className="tabular-nums py-3 px-3 text-right"
-                    style={{ color: "var(--muted)" }}
-                  >
+                  <td className="tabular-nums py-3 px-3 text-right" style={{ color: "var(--muted)" }}>
                     {cl.source_count}
                   </td>
-                  <td className="tabular-nums py-3 px-3 text-right">
-                    {cl.trust_score.toFixed(2)}
-                  </td>
-                  <td className="tabular-nums py-3 px-3 text-right">
-                    {cl.support_ratio}
-                  </td>
+                  <td className="tabular-nums py-3 px-3 text-right">{cl.trust_score.toFixed(2)}</td>
+                  <td className="tabular-nums py-3 px-3 text-right">{cl.support_ratio}</td>
                   <td className="py-3 px-3">
                     <span
                       className="inline-block whitespace-nowrap rounded px-2 py-0.5 text-[12px] font-medium"
                       style={{
-                        backgroundColor: cl.visible_in_feed
-                          ? "var(--trust-high-bg)"
-                          : "var(--trust-warn-bg)",
-                        color: cl.visible_in_feed
-                          ? "var(--trust-high-ink)"
-                          : "var(--trust-warn-ink)",
+                        backgroundColor: cl.visible_in_feed ? "var(--trust-high-bg)" : "var(--trust-warn-bg)",
+                        color: cl.visible_in_feed ? "var(--trust-high-ink)" : "var(--trust-warn-ink)",
                       }}
                     >
                       {cl.visible_in_feed ? "Yayında" : "Elendi"}
@@ -746,16 +594,9 @@ export default function AdminPage() {
         </div>
 
         {/* Mobil (<640px): 2 satırlı okunaklı liste */}
-        <div
-          className="mt-3 divide-y sm:hidden"
-          style={{ borderColor: "var(--rule)" }}
-        >
+        <div className="mt-3 divide-y sm:hidden" style={{ borderColor: "var(--rule)" }}>
           {data.recent_clusters.map((cl) => (
-            <div
-              key={cl.id}
-              className="py-3"
-              style={{ borderColor: "var(--rule)" }}
-            >
+            <div key={cl.id} className="py-3" style={{ borderColor: "var(--rule)" }}>
               <div className="flex items-start justify-between gap-2.5">
                 <button
                   type="button"
@@ -767,24 +608,16 @@ export default function AdminPage() {
                 <span
                   className="shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-[12px] font-medium"
                   style={{
-                    backgroundColor: cl.visible_in_feed
-                      ? "var(--trust-high-bg)"
-                      : "var(--trust-warn-bg)",
-                    color: cl.visible_in_feed
-                      ? "var(--trust-high-ink)"
-                      : "var(--trust-warn-ink)",
+                    backgroundColor: cl.visible_in_feed ? "var(--trust-high-bg)" : "var(--trust-warn-bg)",
+                    color: cl.visible_in_feed ? "var(--trust-high-ink)" : "var(--trust-warn-ink)",
                   }}
                 >
                   {cl.visible_in_feed ? "Yayında" : "Elendi"}
                 </span>
               </div>
-              <div
-                className="mt-2 flex items-center justify-between text-[13px]"
-                style={{ color: "var(--muted)" }}
-              >
+              <div className="mt-2 flex items-center justify-between text-[13px]" style={{ color: "var(--muted)" }}>
                 <span className="tabular-nums">
-                  {cl.source_count} kaynak · Skor {cl.trust_score.toFixed(2)} ·{" "}
-                  Destek {cl.support_ratio}
+                  {cl.source_count} kaynak · Skor {cl.trust_score.toFixed(2)} · Destek {cl.support_ratio}
                 </span>
                 <button
                   type="button"
@@ -833,12 +666,8 @@ export default function AdminPage() {
                   {detail ? detail.headline : `Küme #${selectedClusterId}`}
                 </h2>
                 {detail && (
-                  <p
-                    className="tabular-nums mt-1 text-[13px]"
-                    style={{ color: "var(--muted)" }}
-                  >
-                    Güven Skoru: {detail.trust_score.toFixed(2)} · Destek:{" "}
-                    {detail.support_ratio} ·{" "}
+                  <p className="tabular-nums mt-1 text-[13px]" style={{ color: "var(--muted)" }}>
+                    Güven Skoru: {detail.trust_score.toFixed(2)} · Destek: {detail.support_ratio} ·{" "}
                     {detail.repair_applied ? "Onarım uygulandı" : "İlk geçiş"}
                     {detail.verification_meta?.facts_elapsed_sec
                       ? ` · LLM ${detail.verification_meta.facts_elapsed_sec}s`
@@ -875,9 +704,7 @@ export default function AdminPage() {
                 <>
                   {/* Birleştirilen Kaynaklar */}
                   <div>
-                    <h3 className="text-[14px] font-semibold">
-                      Birleştirilen Kaynaklar ({detail.sources.length})
-                    </h3>
+                    <h3 className="text-[14px] font-semibold">Birleştirilen Kaynaklar ({detail.sources.length})</h3>
                     <div className="mt-2 space-y-2">
                       {detail.sources.map((s) => (
                         <a
@@ -892,61 +719,44 @@ export default function AdminPage() {
                           }}
                         >
                           <div className="min-w-0">
-                            <div className="truncate font-medium">
-                              {s.title}
-                            </div>
-                            <div
-                              className="text-[12.5px]"
-                              style={{ color: "var(--muted)" }}
-                            >
+                            <div className="truncate font-medium">{s.title}</div>
+                            <div className="text-[12.5px]" style={{ color: "var(--muted)" }}>
                               {s.source_name}
                               {s.fetch_status ? ` · ${s.fetch_status}` : ""}
                             </div>
                           </div>
-                          <ExternalLink
-                            className="h-4 w-4 shrink-0"
-                            style={{ color: "var(--muted)" }}
-                          />
+                          <ExternalLink className="h-4 w-4 shrink-0" style={{ color: "var(--muted)" }} />
                         </a>
                       ))}
                     </div>
                   </div>
 
                   {/* Onarım Bilgisi (varsa) */}
-                  {detail.repair_applied &&
-                    detail.verification_meta?.repair_triggered_by && (
-                      <div
-                        className="rounded-lg border p-3.5 text-[13px]"
-                        style={{
-                          borderColor: "var(--border)",
-                          backgroundColor: "var(--ground)",
-                        }}
-                      >
-                        <div className="font-semibold">
-                          Otomatik Düzeltme (1 tekrar hakkı)
-                          {typeof detail.verification_meta
-                            .initial_trust_score === "number"
-                            ? ` · ${detail.verification_meta.initial_trust_score.toFixed(2)} → ${detail.trust_score.toFixed(2)}`
-                            : ""}
-                        </div>
-                        <ul
-                          className="mt-1.5 space-y-1"
-                          style={{ color: "var(--muted)" }}
-                        >
-                          {detail.verification_meta.repair_triggered_by.map(
-                            (msg, i) => (
-                              <li key={i}>{msg}</li>
-                            )
-                          )}
-                        </ul>
+                  {detail.repair_applied && detail.verification_meta?.repair_triggered_by && (
+                    <div
+                      className="rounded-lg border p-3.5 text-[13px]"
+                      style={{
+                        borderColor: "var(--border)",
+                        backgroundColor: "var(--ground)",
+                      }}
+                    >
+                      <div className="font-semibold">
+                        Otomatik Düzeltme (1 tekrar hakkı)
+                        {typeof detail.verification_meta.initial_trust_score === "number"
+                          ? ` · ${detail.verification_meta.initial_trust_score.toFixed(2)} → ${detail.trust_score.toFixed(2)}`
+                          : ""}
                       </div>
-                    )}
+                      <ul className="mt-1.5 space-y-1" style={{ color: "var(--muted)" }}>
+                        {detail.verification_meta.repair_triggered_by.map((msg, i) => (
+                          <li key={i}>{msg}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                   {/* İddialar ve Orijinal Kanıt Cümleleri */}
                   <div>
-                    <h3 className="text-[14px] font-semibold">
-                      İddialar ve Kanıt Cümleleri ({detail.claims.length})
-                    </h3>
+                    <h3 className="text-[14px] font-semibold">İddialar ve Kanıt Cümleleri ({detail.claims.length})</h3>
                     <div className="mt-2 space-y-3">
                       {detail.claims.map((cl) => (
                         <div
@@ -958,29 +768,19 @@ export default function AdminPage() {
                           }}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <p className="text-[14px] font-medium leading-snug">
-                              {cl.claim_text}
-                            </p>
+                            <p className="text-[14px] font-medium leading-snug">{cl.claim_text}</p>
                             <span
                               className="shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-[12px] font-medium"
                               style={{
-                                backgroundColor: cl.supported
-                                  ? "var(--trust-high-bg)"
-                                  : "var(--trust-warn-bg)",
-                                color: cl.supported
-                                  ? "var(--trust-high-ink)"
-                                  : "var(--trust-warn-ink)",
+                                backgroundColor: cl.supported ? "var(--trust-high-bg)" : "var(--trust-warn-bg)",
+                                color: cl.supported ? "var(--trust-high-ink)" : "var(--trust-warn-ink)",
                               }}
                             >
                               {cl.supported ? "Destekli" : "Şüpheli"}
                             </span>
                           </div>
-                          <div
-                            className="tabular-nums mt-1.5 text-[12.5px]"
-                            style={{ color: "var(--muted)" }}
-                          >
-                            {cl.source_name} · entail:{" "}
-                            {cl.entailment.toFixed(2)} · contra:{" "}
+                          <div className="tabular-nums mt-1.5 text-[12.5px]" style={{ color: "var(--muted)" }}>
+                            {cl.source_name} · entail: {cl.entailment.toFixed(2)} · contra:{" "}
                             {cl.effective_contradiction.toFixed(2)}
                             {cl.unverified_numbers.length > 0
                               ? ` · eksik sayı: ${cl.unverified_numbers.join(", ")}`
@@ -1011,15 +811,7 @@ export default function AdminPage() {
   );
 }
 
-function MetricCell({
-  label,
-  value,
-  isText = false,
-}: {
-  label: string;
-  value: number | string;
-  isText?: boolean;
-}) {
+function MetricCell({ label, value, isText = false }: { label: string; value: number | string; isText?: boolean }) {
   return (
     <div
       className="px-4 py-3.5"
@@ -1032,9 +824,7 @@ function MetricCell({
       </div>
       <div
         className={`mt-1 font-semibold ${
-          isText
-            ? "text-[18px] leading-[1.6]"
-            : "tabular-nums text-[24px] leading-tight"
+          isText ? "text-[18px] leading-[1.6]" : "tabular-nums text-[24px] leading-tight"
         }`}
       >
         {value}

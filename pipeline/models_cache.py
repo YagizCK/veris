@@ -26,9 +26,7 @@ def get_embedder() -> SentenceTransformer:
     if _embedder is None:
         with _lock:
             if _embedder is None:
-                model_kwargs = (
-                    {"dtype": torch.float16} if DEVICE == "cuda" else {}
-                )
+                model_kwargs = {"dtype": torch.float16} if DEVICE == "cuda" else {}
                 try:
                     _embedder = SentenceTransformer(
                         EMBEDDING_MODEL,
