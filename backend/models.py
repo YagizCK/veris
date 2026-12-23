@@ -5,7 +5,7 @@ VERIS PostgreSQL + pgvector (HNSW) + Full-Text Search (tsvector GIN) ORM modelle
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
@@ -39,7 +39,7 @@ class SourceModel(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    raw_items: Mapped[List["RawItemModel"]] = relationship(
+    raw_items: Mapped[list[RawItemModel]] = relationship(
         back_populates="source", cascade="all, delete-orphan"
     )
 
@@ -63,26 +63,26 @@ class EventClusterModel(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     centroid: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIM), nullable=False)
-    entities: Mapped[List[str]] = mapped_column(JSONB, nullable=False, default=list)
+    entities: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     latest_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
     )
 
     # Ortak sentez katmanı (küme başına 1 kez DB'de önbelleklenir)
-    headline: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    headline: Mapped[str | None] = mapped_column(Text, nullable=True)
     headline_verified: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False
     )
-    trust_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
-    trust_badge: Mapped[Optional[str]] = mapped_column(String(160), nullable=True)
-    support_ratio: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    trust_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    trust_badge: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    support_ratio: Mapped[str | None] = mapped_column(String(32), nullable=True)
     repair_applied: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    verification_meta: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+    verification_meta: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB, nullable=True
     )
-    fts_vector: Mapped[Optional[Any]] = mapped_column(TSVECTOR, nullable=True)
+    fts_vector: Mapped[Any | None] = mapped_column(TSVECTOR, nullable=True)
 
-    synthesized_at: Mapped[Optional[datetime]] = mapped_column(
+    synthesized_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -95,22 +95,22 @@ class EventClusterModel(Base):
         onupdate=func.now(),
     )
 
-    raw_items: Mapped[List["RawItemModel"]] = relationship(
+    raw_items: Mapped[list[RawItemModel]] = relationship(
         back_populates="cluster",
         order_by="RawItemModel.published_at.desc()",
     )
-    claims: Mapped[List["ClusterClaimModel"]] = relationship(
+    claims: Mapped[list[ClusterClaimModel]] = relationship(
         back_populates="cluster",
         cascade="all, delete-orphan",
         order_by="ClusterClaimModel.position.asc()",
     )
-    implications: Mapped[List["UserImplicationModel"]] = relationship(
+    implications: Mapped[list[UserImplicationModel]] = relationship(
         back_populates="cluster", cascade="all, delete-orphan"
     )
-    interactions: Mapped[List["UserInteractionModel"]] = relationship(
+    interactions: Mapped[list[UserInteractionModel]] = relationship(
         back_populates="cluster", cascade="all, delete-orphan"
     )
-    feedback_reports: Mapped[List["FeedbackReportModel"]] = relationship(
+    feedback_reports: Mapped[list[FeedbackReportModel]] = relationship(
         back_populates="cluster", cascade="all, delete-orphan"
     )
 
@@ -131,7 +131,7 @@ class RawItemModel(Base):
     source_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("sources.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    cluster_id: Mapped[Optional[int]] = mapped_column(
+    cluster_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("event_clusters.id", ondelete="SET NULL"),
         nullable=True,
@@ -150,16 +150,16 @@ class RawItemModel(Base):
     published_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, index=True
     )
-    entities: Mapped[List[str]] = mapped_column(JSONB, nullable=False, default=list)
-    embedding: Mapped[Optional[Any]] = mapped_column(
+    entities: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    embedding: Mapped[Any | None] = mapped_column(
         Vector(EMBEDDING_DIM), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    source: Mapped["SourceModel"] = relationship(back_populates="raw_items")
-    cluster: Mapped[Optional["EventClusterModel"]] = relationship(
+    source: Mapped[SourceModel] = relationship(back_populates="raw_items")
+    cluster: Mapped[EventClusterModel | None] = relationship(
         back_populates="raw_items"
     )
 
@@ -183,19 +183,19 @@ class ClusterClaimModel(Base):
     effective_contradiction: Mapped[float] = mapped_column(
         Float, nullable=False, default=0.0
     )
-    unverified_numbers: Mapped[List[str]] = mapped_column(
+    unverified_numbers: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list
     )
     supported: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
-    cluster: Mapped["EventClusterModel"] = relationship(back_populates="claims")
+    cluster: Mapped[EventClusterModel] = relationship(back_populates="claims")
 
 
 class UserModel(Base):
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    device_id: Mapped[Optional[str]] = mapped_column(
+    device_id: Mapped[str | None] = mapped_column(
         String(64), nullable=True, unique=True, index=True
     )
     onboarded: Mapped[bool] = mapped_column(
@@ -203,7 +203,7 @@ class UserModel(Base):
     )
     focus_profile_tr: Mapped[str] = mapped_column(Text, nullable=False, default="")
     focus_profile_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    profile_embedding: Mapped[Optional[Any]] = mapped_column(
+    profile_embedding: Mapped[Any | None] = mapped_column(
         Vector(EMBEDDING_DIM), nullable=True
     )
     focus_ratio: Mapped[float] = mapped_column(
@@ -219,13 +219,13 @@ class UserModel(Base):
         onupdate=func.now(),
     )
 
-    interactions: Mapped[List["UserInteractionModel"]] = relationship(
+    interactions: Mapped[list[UserInteractionModel]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
-    implications: Mapped[List["UserImplicationModel"]] = relationship(
+    implications: Mapped[list[UserImplicationModel]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
-    feedback_reports: Mapped[List["FeedbackReportModel"]] = relationship(
+    feedback_reports: Mapped[list[FeedbackReportModel]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 
@@ -244,13 +244,13 @@ class UserInteractionModel(Base):
         index=True,
     )
     action: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    dwell_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    dwell_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), index=True
     )
 
-    user: Mapped["UserModel"] = relationship(back_populates="interactions")
-    cluster: Mapped["EventClusterModel"] = relationship(back_populates="interactions")
+    user: Mapped[UserModel] = relationship(back_populates="interactions")
+    cluster: Mapped[EventClusterModel] = relationship(back_populates="interactions")
 
 
 class UserImplicationModel(Base):
@@ -269,14 +269,14 @@ class UserImplicationModel(Base):
         nullable=False,
         index=True,
     )
-    practical_implication: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    deep_dive_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    practical_implication: Mapped[str | None] = mapped_column(Text, nullable=True)
+    deep_dive_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    user: Mapped["UserModel"] = relationship(back_populates="implications")
-    cluster: Mapped["EventClusterModel"] = relationship(back_populates="implications")
+    user: Mapped[UserModel] = relationship(back_populates="implications")
+    cluster: Mapped[EventClusterModel] = relationship(back_populates="implications")
 
 
 class FeedbackReportModel(Base):
@@ -292,18 +292,18 @@ class FeedbackReportModel(Base):
         nullable=False,
         index=True,
     )
-    claim_id: Mapped[Optional[int]] = mapped_column(
+    claim_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("cluster_claims.id", ondelete="SET NULL"),
         nullable=True,
     )
     reason: Mapped[str] = mapped_column(Text, nullable=False)
-    trust_score_at_report: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    trust_score_at_report: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    user: Mapped["UserModel"] = relationship(back_populates="feedback_reports")
-    cluster: Mapped["EventClusterModel"] = relationship(
+    user: Mapped[UserModel] = relationship(back_populates="feedback_reports")
+    cluster: Mapped[EventClusterModel] = relationship(
         back_populates="feedback_reports"
     )

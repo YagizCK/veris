@@ -59,9 +59,15 @@ export function VerisApp() {
   const [sourcesCard, setSourcesCard] = useState<FeedCard | null>(null);
   const [reportCard, setReportCard] = useState<FeedCard | null>(null);
 
-  // Bildirim şeridi (toast)
-  const [toast, setToast] = useState<string | null>(null);
+  // Bildirim şeridi (toast + isteğe bağlı Geri Al)
+  const [toast, setToast] = useState<{
+    message: string;
+    onUndo?: () => void;
+  } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingShowLessTimersRef = useRef<
+    Map<number, ReturnType<typeof setTimeout>>
+  >(new Map());
 
   // Dikey kaydırma ve okuma süresi (dwell_ms) takibi
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
@@ -71,11 +77,17 @@ export function VerisApp() {
   } | null>(null);
   const interactedCardsRef = useRef<Set<number>>(new Set());
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => setToast(null), 3200);
-  }, []);
+  const showToast = useCallback(
+    (message: string, options?: { onUndo?: () => void; durationMs?: number }) => {
+      setToast({ message, onUndo: options?.onUndo });
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(
+        () => setToast(null),
+        options?.durationMs ?? 3200
+      );
+    },
+    []
+  );
 
   // Tema senkronizasyonu
   useEffect(() => {
@@ -410,18 +422,66 @@ export function VerisApp() {
     }
   }
 
-  async function handleShowLess(card: FeedCard) {
+  async function handleShare(card: FeedCard) {
+    const primaryUrl = card.sources[0]?.url || window.location.href;
+    const shareText = `${card.headline}\n${primaryUrl}`;
+    try {
+      if (typeof navigator !== "undefined" && navigator.share) {
+        await navigator.share({
+          title: card.headline,
+          text: card.headline,
+          url: primaryUrl,
+        });
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+        showToast("Bağlantı kopyalandı.");
+        return;
+      }
+    } catch {
+      // kullanıcı paylaşım penceresini kapattıysa sessiz geç
+      return;
+    }
+    showToast("Paylaşım desteklenmiyor.");
+  }
+
+  function handleShowLess(card: FeedCard) {
+    const prevIdx = cardsRef.current.findIndex(
+      (c) => c.cluster_id === card.cluster_id
+    );
     interactedCardsRef.current.add(card.cluster_id);
     setCards((prev) => prev.filter((c) => c.cluster_id !== card.cluster_id));
-    showToast("Benzer konular daha az gösterilecek.");
-    try {
-      await sendInteraction({
+
+    const existingTimer = pendingShowLessTimersRef.current.get(card.cluster_id);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      pendingShowLessTimersRef.current.delete(card.cluster_id);
+      sendInteraction({
         cluster_id: card.cluster_id,
         action: "show_less",
-      });
-    } catch {
-      // ignore
-    }
+      }).catch(() => {});
+    }, 4200);
+    pendingShowLessTimersRef.current.set(card.cluster_id, timer);
+
+    showToast("Benzer konular daha az gösterilecek.", {
+      durationMs: 4200,
+      onUndo: () => {
+        const t = pendingShowLessTimersRef.current.get(card.cluster_id);
+        if (t) clearTimeout(t);
+        pendingShowLessTimersRef.current.delete(card.cluster_id);
+        interactedCardsRef.current.delete(card.cluster_id);
+        setCards((prev) => {
+          if (prev.some((c) => c.cluster_id === card.cluster_id)) return prev;
+          const next = [...prev];
+          const insertAt = prevIdx >= 0 && prevIdx <= next.length ? prevIdx : 0;
+          next.splice(insertAt, 0, card);
+          return next;
+        });
+        setToast(null);
+      },
+    });
   }
 
   async function handleSubmitReport(
@@ -468,7 +528,7 @@ export function VerisApp() {
       {activeTab === "feed" && (
         <main className="w-full">
           {feedLoading ? (
-            <div className="mx-auto flex h-[100dvh] max-w-[680px] flex-col justify-center px-4">
+            <div className="mx-auto flex h-[100dvh] max-w-[580px] flex-col justify-center px-4">
               <div
                 className="flex flex-col items-center gap-3 rounded-lg border p-8 text-center"
                 style={{
@@ -486,7 +546,7 @@ export function VerisApp() {
               </div>
             </div>
           ) : feedError ? (
-            <div className="mx-auto flex h-[100dvh] max-w-[680px] flex-col justify-center px-4">
+            <div className="mx-auto flex h-[100dvh] max-w-[580px] flex-col justify-center px-4">
               <div
                 className="rounded-lg border p-6 text-center"
                 style={{
@@ -518,7 +578,7 @@ export function VerisApp() {
               </div>
             </div>
           ) : cards.length === 0 ? (
-            <div className="mx-auto flex h-[100dvh] max-w-[680px] flex-col justify-center px-4">
+            <div className="mx-auto flex h-[100dvh] max-w-[580px] flex-col justify-center px-4">
               <div
                 className="rounded-lg border p-6 text-center"
                 style={{
@@ -584,7 +644,7 @@ export function VerisApp() {
               }}
               className="veris-snap-feed"
             >
-              <div className="mx-auto flex w-full max-w-[540px] flex-col gap-3 px-2.5 pt-[60px] pb-[70px] sm:px-3">
+              <div className="mx-auto flex w-full max-w-[580px] flex-col gap-3 px-3 pt-[60px] pb-[70px] sm:px-4">
                 {cards.map((card, idx) => (
                   <div
                     key={card.cluster_id}
@@ -600,6 +660,7 @@ export function VerisApp() {
                       onOpenReport={(c) => setReportCard(c)}
                       onToggleLike={handleToggleLike}
                       onToggleSave={handleToggleSave}
+                      onShare={handleShare}
                       onShowLess={handleShowLess}
                     />
                   </div>
@@ -689,19 +750,28 @@ export function VerisApp() {
         onSubmit={handleSubmitReport}
       />
 
-      {/* Sakin Alt Bildirim Şeridi */}
+      {/* Sakin Alt Bildirim Şeridi (isteğe bağlı Geri Al) */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-[70px] left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-md border px-3.5 py-2 text-[12.5px] font-medium shadow-md"
+          className="fixed bottom-[70px] left-1/2 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-md border px-3.5 py-2 text-[12.5px] font-medium shadow-md"
           style={{
             backgroundColor: "var(--ink-btn)",
             color: "var(--ink-btn-text)",
             borderColor: "var(--border)",
           }}
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.onUndo && (
+            <button
+              type="button"
+              onClick={toast.onUndo}
+              className="shrink-0 underline underline-offset-2 opacity-90 hover:opacity-100"
+            >
+              Geri Al
+            </button>
+          )}
         </div>
       )}
     </div>

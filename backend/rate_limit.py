@@ -7,14 +7,14 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from typing import Dict, List
 
 from arq.connections import RedisSettings, create_pool
 from fastapi import HTTPException, Request
+from redis.exceptions import RedisError
 
 from backend.config import get_settings
 
-_mem_buckets: Dict[str, List[float]] = defaultdict(list)
+_mem_buckets: dict[str, list[float]] = defaultdict(list)
 
 
 def get_client_ip(request: Request) -> str:
@@ -58,7 +58,7 @@ async def enforce_rate_limit(
             await redis.aclose()
     except HTTPException:
         raise
-    except Exception:
+    except (RedisError, OSError, TimeoutError):
         # Redis erişilemezse süreç içi yedek kontrol
         now = time.time()
         cutoff = now - window_sec
@@ -68,6 +68,6 @@ async def enforce_rate_limit(
             raise HTTPException(
                 status_code=429,
                 detail="Çok fazla istek gönderdiniz. Lütfen biraz bekleyip tekrar deneyin.",
-            )
+            ) from None
         entries.append(now)
         _mem_buckets[key] = entries

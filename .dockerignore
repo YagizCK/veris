@@ -6,10 +6,8 @@ venv/
 .git/
 .gitignore
 .env
-.taste-skill/
+.ruff_cache/
 client/
 *.json
-veris_pipeline.py
-gemini.py
-test_*.py
 *.log
+ 

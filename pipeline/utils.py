@@ -8,13 +8,13 @@ from __future__ import annotations
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import httpx
 import numpy as np
 import trafilatura
-from openai import OpenAI
+from openai import OpenAIError
 from sentence_transformers import SentenceTransformer
 
 from pipeline.config import (
@@ -22,14 +22,12 @@ from pipeline.config import (
     BLOCKED_DOMAINS,
     DISABLE_THINKING,
     EMBEDDING_MODEL,
-    LLM_API_KEY,
-    LLM_BASE_URL,
     LLM_MODEL,
     ROUNDUP_PATTERNS,
     TRACKING_QUERY_PREFIXES,
 )
 
-ENTITY_STOPWORDS: Set[str] = {
+ENTITY_STOPWORDS: set[str] = {
     "The",
     "This",
     "That",
@@ -77,25 +75,30 @@ def normalize_url(url: str) -> str:
         return urlunparse(
             (
                 parsed.scheme.lower(),
-                parsed.netloc.lower().lstrip("www."),
+                parsed.netloc.lower().removeprefix("www."),
                 clean_path,
                 "",
                 urlencode(clean_qs),
                 "",
             )
         )
-    except Exception:
+    except ValueError:
         return url.strip()
 
 
-def is_blocked_domain(url: str) -> Optional[str]:
+def is_blocked_domain(url: str) -> str | None:
     try:
-        host = urlparse(url).netloc.lower().lstrip("www.")
+        parsed = urlparse(url)
+        host = parsed.netloc.lower().removeprefix("www.")
+        path = parsed.path.lower()
         if any(host == d or host.endswith("." + d) for d in BLOCKED_DOMAINS):
             return f"blocked_domain:{host}"
-        return None
-    except Exception:
+        if host.startswith(("shop.", "store.")) and "/products/" in path:
+            return f"ecommerce_store:{host}"
+    except ValueError:
         return "invalid_url"
+    else:
+        return None
 
 
 def is_roundup_item(title: str, url: str) -> bool:
@@ -110,12 +113,12 @@ def is_junk_content(text: str) -> bool:
     return any(pat in low for pat in BLOCK_PAGE_PATTERNS)
 
 
-def extract_entities(text: str) -> Set[str]:
+def extract_entities(text: str) -> set[str]:
     tokens = re.findall(r"\b(?:[A-Z][a-zA-Z0-9\-\.]{2,}|[A-Z]{2,}[0-9]*)\b", text)
     return {t.lower() for t in tokens if t not in ENTITY_STOPWORDS}
 
 
-def extract_numbers(text: str) -> Set[str]:
+def extract_numbers(text: str) -> set[str]:
     nums = re.findall(r"\b\d+(?:[.,]\d+)?%?\b", text)
     return {
         n.replace(",", ".")
@@ -124,7 +127,7 @@ def extract_numbers(text: str) -> Set[str]:
     }
 
 
-def jaccard_sim(a: Set[str], b: Set[str]) -> float:
+def jaccard_sim(a: set[str], b: set[str]) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / len(a | b)
@@ -132,9 +135,9 @@ def jaccard_sim(a: Set[str], b: Set[str]) -> float:
 
 def encode_texts(
     model: SentenceTransformer,
-    texts: List[str],
+    texts: list[str],
     is_query: bool = False,
-    embedding_model_name: Optional[str] = None,
+    embedding_model_name: str | None = None,
 ) -> np.ndarray:
     model_name = embedding_model_name or EMBEDDING_MODEL
     if "e5" in model_name.lower():
@@ -142,14 +145,15 @@ def encode_texts(
         texts = [prefix + t for t in texts]
     return model.encode(
         texts,
+        batch_size=32,
         normalize_embeddings=True,
         convert_to_numpy=True,
         show_progress_bar=False,
     )
 
 
-def split_sentences(text: str) -> List[str]:
-    sentences: List[str] = []
+def split_sentences(text: str) -> list[str]:
+    sentences: list[str] = []
     for para in re.split(r"\n+", text):
         para = re.sub(r"\s+", " ", para).strip()
         if not para:
@@ -164,11 +168,11 @@ def split_sentences(text: str) -> List[str]:
 
 def build_nli_windows(
     title: str, full_text: str, max_window_chars: int = 750
-) -> List[str]:
+) -> list[str]:
     """mDeBERTa-v3-mnli için 1, 2 ve 3 cümlelik kayan pencereler üretir."""
     sents = split_sentences(f"{title}\n{full_text}")
-    windows: List[str] = []
-    seen: Set[str] = set()
+    windows: list[str] = []
+    seen: set[str] = set()
 
     def add_win(w: str) -> None:
         w = w.strip()
@@ -191,7 +195,7 @@ def build_nli_windows(
 
 def fetch_article_text(
     url: str, http_client: httpx.Client
-) -> Tuple[Optional[str], Optional[str]]:
+) -> tuple[str | None, str | None]:
     """httpx timeout kontrolüyle HTML çekip trafilatura ile temiz metin ayıklar."""
     try:
         resp = http_client.get(url)
@@ -200,22 +204,22 @@ def fetch_article_text(
             resp.text, include_comments=False, include_tables=False
         )
         return extracted, None
-    except Exception as e:
+    except (httpx.HTTPError, OSError, ValueError, RuntimeError) as e:
         return None, str(e)
 
 
 def create_llm_client(
-    base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
-    provider: Optional[str] = None,
-    model: Optional[str] = None,
-    disable_thinking: Optional[bool] = None,
-    config_override: Optional[Dict[str, Any]] = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    disable_thinking: bool | None = None,
+    config_override: dict[str, Any] | None = None,
 ) -> Any:
     """Seçilen sağlayıcıya (local, google_genai, openai, anthropic, openrouter, custom) göre LLM istemcisi oluşturur."""
     from pipeline.llm import VerisLLMClient, resolve_llm_config
 
-    override: Dict[str, Any] = dict(config_override or {})
+    override: dict[str, Any] = dict(config_override or {})
     if provider is not None:
         override["provider"] = provider
     if model is not None:
@@ -246,9 +250,9 @@ def call_llm_json(
     system_prompt: str,
     user_prompt: str,
     temperature: float = 0.1,
-    model: Optional[str] = None,
-    disable_thinking: Optional[bool] = None,
-) -> Tuple[str, float, bool]:
+    model: str | None = None,
+    disable_thinking: bool | None = None,
+) -> tuple[str, float, bool]:
     """VerisLLMClient veya ham OpenAI istemcisiyle JSON çıktısı üretir."""
     if hasattr(client, "generate_json"):
         return client.generate_json(
@@ -266,7 +270,7 @@ def call_llm_json(
         else disable_thinking
     )
 
-    request_kwargs: Dict[str, Any] = {
+    request_kwargs: dict[str, Any] = {
         "model": active_model,
         "temperature": temperature,
         "response_format": {"type": "json_object"},
@@ -284,7 +288,7 @@ def call_llm_json(
                 extra_body={"chat_template_kwargs": {"enable_thinking": False}},
             )
             thinking_disabled_applied = True
-        except Exception:
+        except (OpenAIError, TypeError, ValueError):
             resp = client.chat.completions.create(**request_kwargs)
     else:
         resp = client.chat.completions.create(**request_kwargs)

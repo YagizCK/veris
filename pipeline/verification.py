@@ -7,7 +7,8 @@ deterministik Regex sayı kontrolü + kaynak kanıt cümlesi (evidence_sentence)
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Sequence, Set, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import torch
@@ -29,43 +30,68 @@ class TrustVerifier:
         self.embedder = embedder
         self.model_name = model_name
         self.device = device
+        dtype = torch.float16 if device == "cuda" else None
+        load_kwargs = {"dtype": dtype} if dtype is not None else {}
         try:
             self.tokenizer = AutoTokenizer.from_pretrained(
                 model_name, local_files_only=True
             )
             self.model = AutoModelForSequenceClassification.from_pretrained(
-                model_name, local_files_only=True
+                model_name, local_files_only=True, **load_kwargs
             ).to(device)
-        except Exception:
+        except (OSError, ValueError, RuntimeError):
             self.tokenizer = AutoTokenizer.from_pretrained(model_name)
             self.model = AutoModelForSequenceClassification.from_pretrained(
-                model_name
+                model_name, **load_kwargs
             ).to(device)
         self.model.eval()
         self.label_map = {k: v.lower() for k, v in self.model.config.id2label.items()}
 
-    def _nli_probs(self, premise: str, hypothesis: str) -> Dict[str, float]:
-        inputs = self.tokenizer(
-            premise,
-            hypothesis,
-            return_tensors="pt",
-            truncation=True,
-            max_length=512,
-        ).to(self.device)
-        with torch.no_grad():
-            logits = self.model(**inputs).logits[0]
-            probs = torch.softmax(logits, dim=-1).cpu().tolist()
-        return {self.label_map[i]: round(probs[i], 4) for i in range(len(probs))}
+    def _nli_probs_batch(
+        self, pairs: Sequence[tuple[str, str]], batch_size: int = 32
+    ) -> list[dict[str, float]]:
+        """Toplu (batched) NLI çıkarımı: tekil forward pass yerine GPU/CPU verimini maksimize eder."""
+        if not pairs:
+            return []
+        results: list[dict[str, float]] = []
+        use_amp = self.device == "cuda"
+        for start in range(0, len(pairs), batch_size):
+            chunk = pairs[start : start + batch_size]
+            premises = [p for p, _ in chunk]
+            hypotheses = [h for _, h in chunk]
+            inputs = self.tokenizer(
+                premises,
+                hypotheses,
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+                max_length=512,
+            ).to(self.device)
+            with torch.inference_mode():
+                if use_amp:
+                    with torch.amp.autocast("cuda", dtype=torch.float16):
+                        logits = self.model(**inputs).logits
+                else:
+                    logits = self.model(**inputs).logits
+                probs_batch = torch.softmax(logits.float(), dim=-1).cpu().tolist()
+            for probs in probs_batch:
+                results.append(
+                    {self.label_map[i]: round(probs[i], 4) for i in range(len(probs))}
+                )
+        return results
+
+    def _nli_probs(self, premise: str, hypothesis: str) -> dict[str, float]:
+        return self._nli_probs_batch([(premise, hypothesis)])[0]
 
     def build_source_index(
         self, usable_sources: Sequence[NewsItem]
-    ) -> Tuple[List[Tuple[str, str, str]], np.ndarray, Set[str]]:
+    ) -> tuple[list[tuple[str, str, str]], np.ndarray, set[str]]:
         """
         Her pencere için (source_name, source_url, window_text) üçlüsünü,
         BGE-M3 pencere gömmelerini ve kaynaklardaki tüm sayıları üretir.
         """
-        all_source_numbers: Set[str] = set()
-        all_windows: List[Tuple[str, str, str]] = []
+        all_source_numbers: set[str] = set()
+        all_windows: list[tuple[str, str, str]] = []
         for s in usable_sources:
             body = s.full_text or s.summary_raw or ""
             all_source_numbers |= extract_numbers(f"{s.title}. {body}")
@@ -79,23 +105,17 @@ class TrustVerifier:
         )
         return all_windows, window_embs, all_source_numbers
 
-    def verify_atomic_text(
+    def _score_atomic_from_probs(
         self,
         text: str,
-        all_windows: List[Tuple[str, str, str]],
-        window_embs: np.ndarray,
+        all_windows: list[tuple[str, str, str]],
+        sims: np.ndarray,
+        top_indices: Sequence[int],
+        probs_list: Sequence[dict[str, float]],
         fallback_source: str,
         fallback_source_url: str = "",
-    ) -> Dict[str, Any]:
-        if all_windows:
-            c_emb = encode_texts(self.embedder, [text], is_query=True)[0]
-            sims = window_embs @ c_emb
-            top_indices = np.argsort(sims)[::-1][:NLI_TOP_K_WINDOWS]
-        else:
-            sims = np.array([])
-            top_indices = []
-
-        candidates_debug: List[Dict[str, Any]] = []
+    ) -> dict[str, Any]:
+        candidates_debug: list[dict[str, Any]] = []
         best_entail = 0.0
         contra_on_best = 0.0
         max_contra_all = 0.0
@@ -103,10 +123,9 @@ class TrustVerifier:
         matched_source_url = fallback_source_url
         best_evidence_text = ""
 
-        for idx in top_indices:
+        for idx, probs in zip(top_indices, probs_list, strict=True):
             i = int(idx)
             src_name, src_url, premise = all_windows[i]
-            probs = self._nli_probs(premise, text)
             entail = probs.get("entailment", 0.0)
             contra = probs.get("contradiction", 0.0)
             max_contra_all = max(max_contra_all, contra)
@@ -146,20 +165,106 @@ class TrustVerifier:
             "top_evidence_windows": candidates_debug,
         }
 
+    def verify_atomic_text(
+        self,
+        text: str,
+        all_windows: list[tuple[str, str, str]],
+        window_embs: np.ndarray,
+        fallback_source: str,
+        fallback_source_url: str = "",
+    ) -> dict[str, Any]:
+        if all_windows:
+            c_emb = encode_texts(self.embedder, [text], is_query=True)[0]
+            sims = window_embs @ c_emb
+            top_indices = [int(i) for i in np.argsort(sims)[::-1][:NLI_TOP_K_WINDOWS]]
+            pairs = [(all_windows[i][2], text) for i in top_indices]
+            probs_list = self._nli_probs_batch(pairs)
+        else:
+            sims = np.array([])
+            top_indices = []
+            probs_list = []
+
+        return self._score_atomic_from_probs(
+            text=text,
+            all_windows=all_windows,
+            sims=sims,
+            top_indices=top_indices,
+            probs_list=probs_list,
+            fallback_source=fallback_source,
+            fallback_source_url=fallback_source_url,
+        )
+
     def verify_facts(
-        self, facts: FactSynthesis, usable_sources: Sequence[NewsItem]
-    ) -> Dict[str, Any]:
+        self,
+        facts: FactSynthesis,
+        usable_sources: Sequence[NewsItem],
+        source_index: tuple[list[tuple[str, str, str]], np.ndarray, set[str]] | None = None,
+    ) -> dict[str, Any]:
         t0 = time.time()
-        all_windows, window_embs, all_source_numbers = self.build_source_index(
-            usable_sources
+        all_windows, window_embs, all_source_numbers = (
+            source_index
+            if source_index is not None
+            else self.build_source_index(usable_sources)
         )
         fallback_src = usable_sources[0].source_name
         fallback_url = usable_sources[0].url
 
+        # Tüm başlık ve alt-iddiaları TEK toplu embedding + TEK toplu NLI batch'i ile doğrula
+        claim_sub_parts_list: list[list[str]] = []
+        atomic_texts: list[str] = [facts.headline]
+        for claim in facts.claims:
+            sub_parts = [
+                p.strip() for p in claim.text.split(";") if len(p.strip()) >= 15
+            ]
+            if not sub_parts:
+                sub_parts = [claim.text]
+            claim_sub_parts_list.append(sub_parts)
+            atomic_texts.extend(sub_parts)
+
+        atomic_results: list[dict[str, Any]] = []
+        if all_windows and atomic_texts:
+            q_embs = encode_texts(self.embedder, atomic_texts, is_query=True)
+            sims_matrix = window_embs @ q_embs.T  # shape: (n_windows, n_atomics)
+            all_pairs: list[tuple[str, str]] = []
+            per_atomic_meta: list[tuple[str, np.ndarray, list[int], int, int]] = []
+            for a_idx, text in enumerate(atomic_texts):
+                sims = sims_matrix[:, a_idx]
+                top_indices = [int(i) for i in np.argsort(sims)[::-1][:NLI_TOP_K_WINDOWS]]
+                start = len(all_pairs)
+                for wi in top_indices:
+                    all_pairs.append((all_windows[wi][2], text))
+                end = len(all_pairs)
+                per_atomic_meta.append((text, sims, top_indices, start, end))
+
+            all_probs = self._nli_probs_batch(all_pairs)
+            for text, sims, top_indices, start, end in per_atomic_meta:
+                atomic_results.append(
+                    self._score_atomic_from_probs(
+                        text=text,
+                        all_windows=all_windows,
+                        sims=sims,
+                        top_indices=top_indices,
+                        probs_list=all_probs[start:end],
+                        fallback_source=fallback_src,
+                        fallback_source_url=fallback_url,
+                    )
+                )
+        else:
+            for text in atomic_texts:
+                atomic_results.append(
+                    self._score_atomic_from_probs(
+                        text=text,
+                        all_windows=all_windows,
+                        sims=np.array([]),
+                        top_indices=[],
+                        probs_list=[],
+                        fallback_source=fallback_src,
+                        fallback_source_url=fallback_url,
+                    )
+                )
+
         # 1) Başlık doğrulaması
-        hl_res = self.verify_atomic_text(
-            facts.headline, all_windows, window_embs, fallback_src, fallback_url
-        )
+        hl_res = atomic_results[0]
         hl_missing_nums = sorted(extract_numbers(facts.headline) - all_source_numbers)
         hl_supported = (
             hl_res["best_entailment"] >= 0.45
@@ -178,25 +283,16 @@ class TrustVerifier:
         }
 
         # 2) İddia doğrulamaları
-        claim_reports: List[Dict[str, Any]] = []
-        entail_scores: List[float] = []
+        claim_reports: list[dict[str, Any]] = []
+        entail_scores: list[float] = []
         supported_count = 0
         max_effective_contra = hl_res["effective_contradiction"]
         total_missing_nums = len(hl_missing_nums)
 
-        for claim in facts.claims:
-            sub_parts = [
-                p.strip() for p in claim.text.split(";") if len(p.strip()) >= 15
-            ]
-            if not sub_parts:
-                sub_parts = [claim.text]
-
-            sub_results = [
-                self.verify_atomic_text(
-                    part, all_windows, window_embs, fallback_src, fallback_url
-                )
-                for part in sub_parts
-            ]
+        cursor = 1
+        for claim, sub_parts in zip(facts.claims, claim_sub_parts_list, strict=True):
+            sub_results = atomic_results[cursor : cursor + len(sub_parts)]
+            cursor += len(sub_parts)
 
             avg_sub_entail = float(np.mean([r["best_entailment"] for r in sub_results]))
             claim_eff_contra = max(r["effective_contradiction"] for r in sub_results)

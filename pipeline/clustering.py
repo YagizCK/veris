@@ -9,7 +9,8 @@ Hem toplu (batch) hem de üretim için pgvector top-10 (son 72 saat aktif kümel
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from sentence_transformers import SentenceTransformer
@@ -30,12 +31,12 @@ def build_item_embedding_text(item: NewsItem) -> str:
     return f"{item.title}. {item.summary_raw[:250]}" if item.summary_raw else item.title
 
 
-def embed_items(items: List[NewsItem], embedder: SentenceTransformer) -> None:
+def embed_items(items: list[NewsItem], embedder: SentenceTransformer) -> None:
     if not items:
         return
     texts = [build_item_embedding_text(it) for it in items]
     embeddings = encode_texts(embedder, texts, is_query=False)
-    for it, emb in zip(items, embeddings):
+    for it, emb in zip(items, embeddings, strict=True):
         it.embedding = emb
 
 
@@ -47,13 +48,13 @@ def recompute_centroid(embeddings: Sequence[np.ndarray]) -> np.ndarray:
 
 def evaluate_cluster_candidate(
     item_embedding: np.ndarray,
-    item_entities: Set[str],
+    item_entities: set[str],
     item_published_ts: float,
     cluster_centroid: np.ndarray,
-    cluster_entities: Set[str],
+    cluster_entities: set[str],
     cluster_latest_ts: float,
     cluster_item_embeddings: Sequence[np.ndarray],
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """
     Tek bir aday küme için Complete-Linkage + Varlık Kapısı + Zaman Bozunumu
     puanını hesaplar. Kapılardan biri geçilemezse None döner.
@@ -97,7 +98,7 @@ def evaluate_cluster_candidate(
 def match_item_to_active_clusters(
     item: NewsItem,
     candidate_clusters: Sequence[EventCluster],
-) -> Tuple[Optional[EventCluster], Dict[str, Any]]:
+) -> tuple[EventCluster | None, dict[str, Any]]:
     """
     Artımlı kümeleme: Yeni gelen tek bir içeriği pgvector'dan çekilen
     (son 72 saatlik top-10) aktif küme adaylarıyla eşleştirir.
@@ -105,9 +106,9 @@ def match_item_to_active_clusters(
     """
     assert item.embedding is not None, "NewsItem.embedding kümelemeden önce hesaplanmalıdır."
 
-    best_cluster: Optional[EventCluster] = None
+    best_cluster: EventCluster | None = None
     best_score = -1.0
-    best_metrics: Dict[str, Any] = {}
+    best_metrics: dict[str, Any] = {}
 
     for cl in candidate_clusters:
         existing_embs = [
@@ -140,16 +141,16 @@ def match_item_to_active_clusters(
 
 
 def cluster_items(
-    items: List[NewsItem], embedder: SentenceTransformer
-) -> Tuple[List[EventCluster], Dict[str, Any]]:
+    items: list[NewsItem], embedder: SentenceTransformer
+) -> tuple[list[EventCluster], dict[str, Any]]:
     """Toplu (in-memory) kümeleme; veris_pipeline.py ile birebir aynı sonucu üretir."""
     if not items:
         return [], {"input_items": 0, "total_clusters": 0, "multi_source_count": 0, "merge_logs": []}
 
     embed_items(items, embedder)
 
-    clusters: List[EventCluster] = []
-    merge_logs: List[Dict[str, Any]] = []
+    clusters: list[EventCluster] = []
+    merge_logs: list[dict[str, Any]] = []
 
     for it in sorted(items, key=lambda x: x.published_ts, reverse=True):
         assert it.embedding is not None

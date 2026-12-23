@@ -7,6 +7,7 @@ import {
   Flag,
   Heart,
   Microscope,
+  Share2,
   ThumbsDown,
 } from "lucide-react";
 import { formatRelativeTimeTr } from "@/lib/format";
@@ -21,6 +22,7 @@ interface FeedCardViewProps {
   onOpenReport: (card: FeedCard) => void;
   onToggleLike: (card: FeedCard) => void;
   onToggleSave: (card: FeedCard) => void;
+  onShare: (card: FeedCard) => void;
   onShowLess: (card: FeedCard) => void;
 }
 
@@ -33,6 +35,7 @@ export function FeedCardView({
   onOpenReport,
   onToggleLike,
   onToggleSave,
+  onShare,
   onShowLess,
 }: FeedCardViewProps) {
   const sourceLabel =
@@ -72,7 +75,7 @@ export function FeedCardView({
         </div>
 
         {/* Başlık ve sade maddeler */}
-        <div className="my-auto py-4">
+        <div className="mt-6 pb-4 sm:mt-8">
           <HeadlineTag className="text-[21px] font-semibold leading-[1.28] tracking-[-0.015em] sm:text-[24px]">
             {card.headline}
           </HeadlineTag>
@@ -98,7 +101,7 @@ export function FeedCardView({
         {/* İlk kartta ilk kaydırmaya kadar sade kaydırma ipucu */}
         {showSwipeHint && (
           <div
-            className="mt-auto flex items-center justify-center gap-1 pt-2 text-[11.5px]"
+            className="mt-auto flex items-center justify-center gap-1 pt-4 text-[12px]"
             style={{ color: "var(--muted)" }}
           >
             <ChevronUp className="h-3.5 w-3.5" />
@@ -110,7 +113,7 @@ export function FeedCardView({
       {/* Sağ Kenar Dikey Etkileşim Şeridi (Reels / TikTok ergonomisi) */}
       <aside
         aria-label="Kart eylemleri"
-        className="absolute right-2.5 bottom-5 flex flex-col items-center gap-2.5 sm:right-3"
+        className="absolute right-2 bottom-4 flex flex-col items-center gap-2 sm:right-2.5 sm:bottom-5"
       >
         <RailButton
           icon={Heart}
@@ -139,6 +142,11 @@ export function FeedCardView({
           active={Boolean(card.deep_dive_text)}
           activeColor="var(--ai-accent)"
           onClick={() => onOpenDeepDive(card)}
+        />
+        <RailButton
+          icon={Share2}
+          label="Paylaş"
+          onClick={() => onShare(card)}
         />
         <RailButton
           icon={ThumbsDown}
@@ -177,25 +185,17 @@ function RailButton({
       type="button"
       onClick={onClick}
       aria-label={label}
-      className="group flex flex-col items-center gap-1 transition-transform active:scale-95"
+      className="group flex w-12 flex-col items-center gap-0.5 rounded-lg py-1.5 transition-colors hover:bg-[var(--raised)] active:scale-95"
       style={{
         color: active ? activeColor || "var(--text)" : "var(--muted)",
       }}
     >
-      <span
-        className="flex h-10 w-10 items-center justify-center rounded-full border transition-colors group-hover:bg-[var(--raised)]"
-        style={{
-          backgroundColor: "var(--ground)",
-          borderColor: "var(--border)",
-        }}
-      >
-        <Icon
-          className="h-[18px] w-[18px]"
-          strokeWidth={active ? 2.1 : 1.75}
-          fill={filled ? "currentColor" : "none"}
-        />
-      </span>
-      <span className="text-[11px] font-medium leading-none">{label}</span>
+      <Icon
+        className="h-[20px] w-[20px] transition-colors group-hover:text-[var(--text)]"
+        strokeWidth={active ? 2.1 : 1.7}
+        fill={filled ? "currentColor" : "none"}
+      />
+      <span className="text-[11px] font-medium leading-tight">{label}</span>
     </button>
   );
 }

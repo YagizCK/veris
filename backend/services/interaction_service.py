@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from typing import Tuple
-
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,13 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import get_settings
 from backend.models import EventClusterModel, UserInteractionModel, UserModel
 from pipeline.config import EMA_ALPHA, INTERACTION_WEIGHTS
-from pipeline.models_cache import get_embedder
-from pipeline.ranking import apply_interaction_ema, build_user_profile_vector
-
-
-def _build_base_profile_vec(profile_tr: str, profile_en: str) -> np.ndarray:
-    embedder = get_embedder()
-    return build_user_profile_vector(embedder, [profile_tr, profile_en])
+from pipeline.ranking import apply_interaction_ema
 
 
 async def record_user_interaction(
@@ -27,7 +18,7 @@ async def record_user_interaction(
     cluster_id: int,
     action: str,
     dwell_ms: int | None = None,
-) -> Tuple[UserInteractionModel, float, bool]:
+) -> tuple[UserInteractionModel, float, bool]:
     """
     Etkileşimi `user_interactions` tablosuna kaydeder ve ağırlığı sıfırdan farklıysa
     kullanıcının `profile_embedding` vektörünü EMA ile günceller.

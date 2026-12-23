@@ -4,7 +4,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     VERIS_IN_DOCKER=1 \
-    HF_HOME=/root/.cache/huggingface
+    HF_HOME=/root/.cache/huggingface \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    TRANSFORMERS_NO_ADVISORY_WARNINGS=1
 
 WORKDIR /app
 
@@ -14,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# PyTorch (varsayılan CPU wheel: hızlı kurulum, GPU VRAM'ini yerel LLM'e bırakır)
+# PyTorch (varsayılan CPU wheel: hafif imaj ve GPU VRAM'ini yerel LLM'e bırakır; GPU için TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128)
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
 COPY requirements.txt ./
 RUN pip install --index-url ${TORCH_INDEX_URL} torch && \

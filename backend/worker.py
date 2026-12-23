@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from datetime import UTC, datetime
+from typing import Any, ClassVar
 
 from arq import cron
 from arq.connections import RedisSettings
+from redis.exceptions import RedisError
 from sqlalchemy import func, select
 
 from backend.config import get_settings
@@ -27,7 +28,7 @@ PIPELINE_STATUS_KEY = "veris:pipeline:status"
 PIPELINE_LOCK_KEY = "veris:pipeline:running"
 
 
-async def set_pipeline_status(redis: Any, payload: Dict[str, Any]) -> None:
+async def set_pipeline_status(redis: Any, payload: dict[str, Any]) -> None:
     if redis is None:
         return
     try:
@@ -36,11 +37,11 @@ async def set_pipeline_status(redis: Any, payload: Dict[str, Any]) -> None:
             json.dumps(payload, ensure_ascii=False),
             ex=86400,
         )
-    except Exception as e:
+    except (RedisError, OSError, TypeError) as e:
         logger.warning("Redis pipeline durumu yazılamadı: %s", e)
 
 
-async def get_pipeline_status(redis: Any) -> Dict[str, Any]:
+async def get_pipeline_status(redis: Any) -> dict[str, Any]:
     if redis is None:
         return {"status": "idle"}
     try:
@@ -49,19 +50,19 @@ async def get_pipeline_status(redis: Any) -> Dict[str, Any]:
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8")
             return json.loads(raw)
-    except Exception as e:
+    except (RedisError, OSError, ValueError) as e:
         logger.warning("Redis pipeline durumu okunamadı: %s", e)
     return {"status": "idle"}
 
 
 async def _execute_pipeline_with_status(
     redis: Any,
-    job_id: Optional[str],
+    job_id: str | None,
     mode: str,
-    max_synthesize: Optional[int] = None,
-) -> Dict[str, Any]:
-    started_at = datetime.now(timezone.utc).isoformat()
-    base_state: Dict[str, Any] = {
+    max_synthesize: int | None = None,
+) -> dict[str, Any]:
+    started_at = datetime.now(UTC).isoformat()
+    base_state: dict[str, Any] = {
         "status": "running",
         "job_id": job_id,
         "mode": mode,
@@ -73,7 +74,7 @@ async def _execute_pipeline_with_status(
     }
     await set_pipeline_status(redis, base_state)
 
-    async def on_progress(info: Dict[str, Any]) -> None:
+    async def on_progress(info: dict[str, Any]) -> None:
         state = {
             **base_state,
             "status": "running",
@@ -88,7 +89,7 @@ async def _execute_pipeline_with_status(
         done_state = {
             **base_state,
             "status": "completed",
-            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": datetime.now(UTC).isoformat(),
             "message": (
                 f"{result['synthesized_cards_this_run']} yeni haber eklendi."
                 if result["synthesized_cards_this_run"] > 0
@@ -99,11 +100,11 @@ async def _execute_pipeline_with_status(
         await set_pipeline_status(redis, done_state)
         return result
     except Exception as e:
-        logger.exception("Pipeline görevi hata verdi: %s", e)
+        logger.exception("Pipeline görevi hata verdi")
         fail_state = {
             **base_state,
             "status": "failed",
-            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": datetime.now(UTC).isoformat(),
             "message": "Güncelleme sırasında bir sorun oluştu.",
             "error": str(e),
         }
@@ -112,8 +113,8 @@ async def _execute_pipeline_with_status(
 
 
 async def run_pipeline_job(
-    ctx: Dict[str, Any], max_synthesize: Optional[int] = None
-) -> Dict[str, Any]:
+    ctx: dict[str, Any], max_synthesize: int | None = None
+) -> dict[str, Any]:
     redis = ctx.get("redis")
     job_id = ctx.get("job_id")
     return await _execute_pipeline_with_status(
@@ -121,7 +122,7 @@ async def run_pipeline_job(
     )
 
 
-async def scheduled_pipeline_run(ctx: Dict[str, Any]) -> Dict[str, Any]:
+async def scheduled_pipeline_run(ctx: dict[str, Any]) -> dict[str, Any]:
     redis = ctx.get("redis")
     current = await get_pipeline_status(redis)
     if current.get("status") in ("running", "queued"):
@@ -133,7 +134,7 @@ async def scheduled_pipeline_run(ctx: Dict[str, Any]) -> Dict[str, Any]:
     )
 
 
-async def startup(ctx: Dict[str, Any]) -> None:
+async def startup(ctx: dict[str, Any]) -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
@@ -174,7 +175,7 @@ async def startup(ctx: Dict[str, Any]) -> None:
     logger.info("VERIS ARQ worker hazır.")
 
 
-async def shutdown(ctx: Dict[str, Any]) -> None:
+async def shutdown(ctx: dict[str, Any]) -> None:
     logger.info("VERIS ARQ worker kapatılıyor.")
 
 
@@ -182,8 +183,8 @@ settings = get_settings()
 
 
 class WorkerSettings:
-    functions = [run_pipeline_job]
-    cron_jobs = [
+    functions: ClassVar[list[Any]] = [run_pipeline_job]
+    cron_jobs: ClassVar[list[Any]] = [
         cron(scheduled_pipeline_run, minute={0, 15, 30, 45}, timeout=3600, unique=True),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)

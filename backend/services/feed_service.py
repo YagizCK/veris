@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any
 
 import numpy as np
 from sqlalchemy import func, select
@@ -58,9 +58,9 @@ def is_cluster_trust_eligible(cluster: EventClusterModel) -> bool:
 
 def serialize_cluster_card(
     cluster: EventClusterModel,
-    implication: Optional[UserImplicationModel] = None,
-    liked_ids: Optional[Set[int]] = None,
-    saved_ids: Optional[Set[int]] = None,
+    implication: UserImplicationModel | None = None,
+    liked_ids: set[int] | None = None,
+    saved_ids: set[int] | None = None,
 ) -> FeedCardOut:
     claims = [
         ClaimOut(
@@ -98,7 +98,7 @@ def serialize_cluster_card(
 
 async def _load_user_interaction_sets(
     session: AsyncSession, user_id: int
-) -> Tuple[Set[int], Set[int], Set[int], Dict[int, datetime]]:
+) -> tuple[set[int], set[int], set[int], dict[int, datetime]]:
     """
     Döner: (seen_ids, show_less_ids, liked_ids, saved_map[cluster_id -> saved_at])
     """
@@ -114,10 +114,10 @@ async def _load_user_interaction_sets(
         )
     ).all()
 
-    seen_ids: Set[int] = set()
-    show_less_ids: Set[int] = set()
-    liked_ids: Set[int] = set()
-    saved_map: Dict[int, datetime] = {}
+    seen_ids: set[int] = set()
+    show_less_ids: set[int] = set()
+    liked_ids: set[int] = set()
+    saved_map: dict[int, datetime] = {}
 
     for cid, action, created_at in rows:
         if action in ("swipe_skip", "show_less", "long_read", "open_source", "save", "like"):
@@ -140,8 +140,8 @@ async def get_ranked_feed(
     session: AsyncSession,
     user: UserModel,
     limit: int = 10,
-    focus_ratio: Optional[float] = None,
-    exclude_ids: Optional[Set[int]] = None,
+    focus_ratio: float | None = None,
+    exclude_ids: set[int] | None = None,
     include_seen: bool = False,
 ) -> FeedResponse:
     effective_focus = clamp_focus_ratio(
@@ -192,8 +192,8 @@ async def get_ranked_feed(
     )
 
     # MMR için hafif EventCluster nesneleri kur
-    cluster_by_id: Dict[int, EventClusterModel] = {}
-    pipeline_clusters: List[EventCluster] = []
+    cluster_by_id: dict[int, EventClusterModel] = {}
+    pipeline_clusters: list[EventCluster] = []
     for cl in all_clusters:
         cluster_by_id[cl.id] = cl
         items = [
@@ -220,7 +220,7 @@ async def get_ranked_feed(
             )
         )
 
-    ranked_clusters, mmr_debug = rank_clusters_mmr(
+    ranked_clusters, _ = rank_clusters_mmr(
         pipeline_clusters,
         user_vec=user_vec,
         seen_cluster_ids=blocked_ids,
@@ -229,7 +229,7 @@ async def get_ranked_feed(
     )
 
     selected_ids = [c.cluster_id for c in ranked_clusters]
-    implications_by_cluster: Dict[int, UserImplicationModel] = {}
+    implications_by_cluster: dict[int, UserImplicationModel] = {}
     if selected_ids:
         imp_rows = (
             await session.execute(
@@ -264,7 +264,7 @@ async def generate_or_get_deep_dive(
     user: UserModel,
     cluster_id: int,
     force: bool = False,
-) -> Tuple[str, bool]:
+) -> tuple[str, bool]:
     """Kaynak metinlere dayalı Analitik Derinleştirme RAG çıktısını cache'li üretir."""
     existing = (
         await session.execute(
@@ -420,9 +420,9 @@ async def search_saved_cards(
 
     # Hibrit Arama: Kümeleme/embedding aktifse FTS + pgvector; kapalıysa model yüklemeden FTS ile dön
     settings = get_settings()
-    q_vec: Optional[List[float]] = None
+    q_vec: list[float] | None = None
     if settings.enable_clustering:
-        def _encode_query(q_text: str) -> List[float]:
+        def _encode_query(q_text: str) -> list[float]:
             embedder = get_embedder()
             vec = encode_texts(embedder, [q_text], is_query=True)[0]
             return [float(x) for x in vec.tolist()]
@@ -431,7 +431,7 @@ async def search_saved_cards(
             q_vec = await asyncio.wait_for(
                 asyncio.to_thread(_encode_query, clean_q), timeout=6.0
             )
-        except Exception:
+        except (TimeoutError, OSError, RuntimeError, ValueError):
             q_vec = None
 
     ts_query = func.websearch_to_tsquery("turkish", clean_q).op("||")(
@@ -476,7 +476,7 @@ async def search_saved_cards(
         rows = [(cl, fts_raw, 0.0) for cl, fts_raw in (await session.execute(stmt_fts)).all()]
 
     q_low = clean_q.lower()
-    scored: List[Tuple[float, float, float, EventClusterModel]] = []
+    scored: list[tuple[float, float, float, EventClusterModel]] = []
     for cl, fts_raw, vec_raw in rows:
         fts_val = float(fts_raw or 0.0)
         vec_val = float(vec_raw or 0.0)

@@ -39,7 +39,7 @@ export function BottomNav({
         paddingBottom: "env(safe-area-inset-bottom, 0px)",
       }}
     >
-      <div className="mx-auto grid h-[58px] max-w-[680px] grid-cols-3">
+      <div className="mx-auto grid h-[58px] max-w-[580px] grid-cols-3">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -67,7 +67,7 @@ export function BottomNav({
                 />
                 {tab.badge !== undefined && (
                   <span
-                    className="font-mono-num absolute -top-1.5 -right-3.5 min-w-[16px] rounded-full px-1 text-center text-[11px] font-medium leading-[16px]"
+                    className="tabular-nums absolute -top-1.5 -right-3.5 min-w-[16px] rounded-full px-1 text-center text-[11px] font-medium leading-[16px]"
                     style={{
                       backgroundColor: "var(--raised)",
                       color: "var(--text)",

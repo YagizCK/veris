@@ -1,11 +1,9 @@
 """
 VERIS Bağımsız Sentetik Halüsinasyon Değerlendirme Aracı (`eval/run_eval.py`).
-veris_pipeline.py içindeki `--eval` sentetik halüsinasyon testini bağımsız
-çalıştırılabilir CLI aracı olarak sunar.
 
 Kullanım örnekleri:
-  python -m eval.run_eval --from-json veris_output_debug.json
   python -m eval.run_eval --from-db
+  python -m eval.run_eval --from-json eval_samples.json
   python -m eval.run_eval --live --top-k 4
 """
 
@@ -16,13 +14,9 @@ import asyncio
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
-
-# Kök dizini sys.path'e ekle
-_ROOT = Path(__file__).resolve().parent.parent
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+from typing import Any
 
 from pipeline.clustering import cluster_items
 from pipeline.config import (
@@ -39,7 +33,7 @@ from pipeline.utils import create_llm_client, extract_numbers
 from pipeline.verification import TrustVerifier
 
 
-def corrupt_claim_text(text: str) -> Optional[Tuple[str, str]]:
+def corrupt_claim_text(text: str) -> tuple[str, str] | None:
     """Doğru bir iddiayı kasıtlı olarak bozar (sayı kaydırma veya olumluluk tersine çevirme)."""
     # 1) Sayı varsa 3 katına çıkar veya değiştir
     m = re.search(r"\b(\d+(?:[.,]\d+)?)\b", text)
@@ -72,15 +66,15 @@ def corrupt_claim_text(text: str) -> Optional[Tuple[str, str]]:
 
 def run_synthetic_hallucination_eval(
     verifier: TrustVerifier,
-    eval_samples: Sequence[Tuple[FactSynthesis, Sequence[NewsItem]]],
-) -> Dict[str, Any]:
+    eval_samples: Sequence[tuple[FactSynthesis, Sequence[NewsItem]]],
+) -> dict[str, Any]:
     """
     True (orijinal) ve False (kasıtlı bozulmuş) iddialar üzerinde
     halüsinasyon yakalama Precision / Recall / F1 hesaplar.
     Pozitif sınıf = HALÜSİNASYON (supported == False).
     """
     tp = fp = tn = fn = 0
-    details: List[Dict[str, Any]] = []
+    details: list[dict[str, Any]] = []
 
     for facts, sources in eval_samples:
         if not sources:
@@ -166,9 +160,9 @@ def run_synthetic_hallucination_eval(
     return report
 
 
-def load_samples_from_json(json_path: Path) -> List[Tuple[FactSynthesis, List[NewsItem]]]:
+def load_samples_from_json(json_path: Path) -> list[tuple[FactSynthesis, list[NewsItem]]]:
     payload = json.loads(json_path.read_text(encoding="utf-8"))
-    samples: List[Tuple[FactSynthesis, List[NewsItem]]] = []
+    samples: list[tuple[FactSynthesis, list[NewsItem]]] = []
 
     for card in payload.get("cards", []):
         summary = card.get("card_summary")
@@ -204,14 +198,14 @@ def load_samples_from_json(json_path: Path) -> List[Tuple[FactSynthesis, List[Ne
     return samples
 
 
-async def load_samples_from_db(limit: int = 20) -> List[Tuple[FactSynthesis, List[NewsItem]]]:
+async def load_samples_from_db(limit: int = 20) -> list[tuple[FactSynthesis, list[NewsItem]]]:
     from sqlalchemy import select
     from sqlalchemy.orm import selectinload
 
     from backend.database import AsyncSessionLocal
     from backend.models import EventClusterModel, RawItemModel
 
-    samples: List[Tuple[FactSynthesis, List[NewsItem]]] = []
+    samples: list[tuple[FactSynthesis, list[NewsItem]]] = []
     async with AsyncSessionLocal() as session:
         stmt = (
             select(EventClusterModel)
@@ -253,7 +247,7 @@ async def load_samples_from_db(limit: int = 20) -> List[Tuple[FactSynthesis, Lis
     return samples
 
 
-def build_live_samples(top_k: int = TOP_K_CARDS) -> List[Tuple[FactSynthesis, List[NewsItem]]]:
+def build_live_samples(top_k: int = TOP_K_CARDS) -> list[tuple[FactSynthesis, list[NewsItem]]]:
     embedder = get_embedder()
     verifier = get_verifier()
     llm_client = create_llm_client()
@@ -265,7 +259,7 @@ def build_live_samples(top_k: int = TOP_K_CARDS) -> List[Tuple[FactSynthesis, Li
     )
     selected, _ = rank_clusters_mmr(clusters, user_vec, top_k=top_k)
 
-    samples: List[Tuple[FactSynthesis, List[NewsItem]]] = []
+    samples: list[tuple[FactSynthesis, list[NewsItem]]] = []
     for cl in selected:
         usable_sources, _ = enrich_cluster_texts(cl)
         if not usable_sources:
@@ -322,11 +316,41 @@ def main() -> None:
     verifier = get_verifier()
     report = run_synthetic_hallucination_eval(verifier, samples)
 
-    if args.output:
-        args.output.write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    latest_path = args.output or (Path(__file__).resolve().parent / "latest_eval.json")
+    counts = report["counts"]
+    summary_payload = {
+        "precision": report["hallucination_precision"],
+        "recall": report["hallucination_recall"],
+        "f1": report["hallucination_f1"],
+        "tp": counts["TP_caught_hallucination"],
+        "fp": counts["FP_false_alarm"],
+        "tn": counts["TN_true_accepted"],
+        "fn": counts["FN_missed_hallucination"],
+        "samples_count": report["sample_clusters"],
+    }
+    try:
+        latest_path.write_text(
+            json.dumps(
+                report if args.output else summary_payload,
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
         )
-        print(f"Rapor kaydedildi: {args.output}")
+        print(f"Rapor kaydedildi: {latest_path}")
+    except OSError as e:
+        print(f"[UYARI] Rapor kaydedilemedi: {e}")
+
+    try:
+        import os
+        import redis as sync_redis
+
+        r_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+        rc = sync_redis.from_url(r_url, socket_connect_timeout=1.5, socket_timeout=1.5)
+        rc.set("veris:eval:latest", json.dumps(summary_payload, ensure_ascii=False))
+        rc.close()
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

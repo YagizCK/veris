@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from sentence_transformers import SentenceTransformer
@@ -48,7 +49,7 @@ def apply_interaction_ema(
 def build_user_profile_vector(
     embedder: SentenceTransformer,
     user_profiles: Sequence[str],
-    interactions: Optional[List[Dict[str, Any]]] = None,
+    interactions: list[dict[str, Any]] | None = None,
     ema_alpha: float = EMA_ALPHA,
 ) -> np.ndarray:
     """
@@ -87,10 +88,10 @@ def clamp_focus_ratio(focus_ratio: float) -> float:
 def rank_clusters_mmr(
     clusters: Sequence[EventCluster],
     user_vec: np.ndarray,
-    seen_cluster_ids: Optional[Set[int]] = None,
+    seen_cluster_ids: set[int] | None = None,
     top_k: int = TOP_K_CARDS,
     focus_ratio: float = FOCUS_RATIO,
-) -> Tuple[List[EventCluster], Dict[str, Any]]:
+) -> tuple[list[EventCluster], dict[str, Any]]:
     """
     Görülen kartları eler, MIN_RELEVANCE_SCORE kapısını uygular, min-max normalize
     alaka + güncellik + çoklu kaynak bonusu - roundup cezası - aynı kaynak tekrar cezası
@@ -127,17 +128,17 @@ def rank_clusters_mmr(
     rel_min, rel_max = min(rel_vals), max(rel_vals)
     rel_span = max(1e-6, rel_max - rel_min)
 
-    selected: List[EventCluster] = []
+    selected: list[EventCluster] = []
     remaining = list(eligible)
-    selection_trace: List[Dict[str, Any]] = []
+    selection_trace: list[dict[str, Any]] = []
     # O(N*K) artımlı maksimum benzerlik ve kaynak sayacı (matematiksel olarak birebir aynı)
-    max_sim_map: Dict[int, float] = {cl.cluster_id: 0.0 for cl in remaining}
-    selected_source_counts: Dict[str, int] = {}
+    max_sim_map: dict[int, float] = {cl.cluster_id: 0.0 for cl in remaining}
+    selected_source_counts: dict[str, int] = {}
 
     while remaining and len(selected) < top_k:
-        best_cl: Optional[EventCluster] = None
+        best_cl: EventCluster | None = None
         best_mmr = -1e9
-        best_breakdown: Dict[str, Any] = {}
+        best_breakdown: dict[str, Any] = {}
 
         for cl in remaining:
             norm_rel = (cl.relevance_score - rel_min) / rel_span
@@ -200,8 +201,7 @@ def rank_clusters_mmr(
         )
         for cl in remaining:
             sim = float(np.dot(cl.centroid, best_cl.centroid))
-            if sim > max_sim_map[cl.cluster_id]:
-                max_sim_map[cl.cluster_id] = sim
+            max_sim_map[cl.cluster_id] = max(max_sim_map[cl.cluster_id], sim)
 
     return selected, {
         "bilingual_profile_used": True,

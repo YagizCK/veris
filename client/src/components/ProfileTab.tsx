@@ -132,7 +132,7 @@ export function ProfileTab({
 
   if (loading) {
     return (
-      <div className="mx-auto min-h-[100dvh] w-full max-w-[640px] space-y-4 px-4 pt-[68px] pb-[78px]">
+      <div className="mx-auto min-h-[100dvh] w-full max-w-[580px] space-y-4 px-4 pt-[68px] pb-[78px]">
         <div
           className="h-44 rounded-xl border"
           style={{
@@ -153,7 +153,7 @@ export function ProfileTab({
 
   if (loadError && !profile) {
     return (
-      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[640px] flex-col justify-center px-4 pt-[68px] pb-[78px]">
+      <div className="mx-auto flex min-h-[100dvh] w-full max-w-[580px] flex-col justify-center px-4 pt-[68px] pb-[78px]">
         <div
           className="rounded-xl border p-6 text-center"
           style={{
@@ -183,7 +183,7 @@ export function ProfileTab({
   }
 
   return (
-    <div className="mx-auto min-h-[100dvh] w-full max-w-[640px] space-y-4 px-4 pt-[68px] pb-[84px]">
+    <div className="mx-auto min-h-[100dvh] w-full max-w-[580px] space-y-4 px-4 pt-[68px] pb-[84px]">
       {/* 1. TEK ALANLI ODAK PROFİLİ */}
       <form
         onSubmit={handleSaveProfile}
@@ -193,8 +193,10 @@ export function ProfileTab({
           borderColor: "var(--border)",
         }}
       >
-        <h1 className="text-[16px] font-semibold">Odak Profili</h1>
-        <p className="mt-1 text-[12.5px]" style={{ color: "var(--muted)" }}>
+        <h1 className="text-[20px] font-semibold tracking-[-0.015em]">
+          Odak Profili
+        </h1>
+        <p className="mt-1 text-[13px]" style={{ color: "var(--muted)" }}>
           Hangi konuları takip etmek istediğini kısaca yaz.
         </p>
 
@@ -207,7 +209,7 @@ export function ProfileTab({
           value={focusProfile}
           onChange={(e) => setFocusProfile(e.target.value)}
           placeholder="Örn: Yapay zeka modelleri, açık kaynak yazılımlar, donanım ve geliştirici araçları..."
-          className="mt-3 w-full rounded-lg border px-3.5 py-2.5 text-[14px] leading-relaxed outline-none"
+          className="mt-3 w-full resize-none rounded-lg border px-3.5 py-2.5 text-[14px] leading-relaxed outline-none"
           style={{
             backgroundColor: "var(--ground)",
             borderColor: "var(--border)",
@@ -216,7 +218,7 @@ export function ProfileTab({
         />
 
         <div className="mt-4">
-          <div className="mb-1.5 flex items-center justify-between text-[12px]">
+          <div className="mb-1.5 flex items-center justify-between text-[13px]">
             <span style={{ color: "var(--muted)" }}>Keşif</span>
             <span className="font-medium">Odak</span>
           </div>
@@ -258,10 +260,10 @@ export function ProfileTab({
       >
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold">Akış Güncelleme</h2>
+            <h2 className="text-[16px] font-semibold">Akış Güncelleme</h2>
             {profile && (
               <p
-                className="mt-0.5 text-[12px]"
+                className="tabular-nums mt-0.5 text-[13px]"
                 style={{ color: "var(--muted)" }}
               >
                 {profile.stats.synthesized_cards} kart hazır

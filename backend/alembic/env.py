@@ -10,9 +10,9 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+import backend.models  # noqa: F401 - register ORM metadata
 from backend.config import get_settings
 from backend.database import Base
-import backend.models  # noqa: F401 - register ORM metadata
 
 config = context.config
 settings = get_settings()

@@ -135,7 +135,7 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
             onChange={(e) => setCustomText(e.target.value)}
             placeholder="İstersen ek ilgi alanları yaz (ör. yerel çalışan modeller, web performansı, biyoteknoloji)..."
             aria-label="Ek ilgi alanları"
-            className="w-full rounded-lg border px-3.5 py-2.5 text-[13.5px] leading-relaxed outline-none"
+            className="w-full resize-none rounded-lg border px-3.5 py-2.5 text-[13.5px] leading-relaxed outline-none"
             style={{
               backgroundColor: "var(--ground)",
               borderColor: "var(--border)",
@@ -156,10 +156,11 @@ export function OnboardingView({ isDark, onComplete }: OnboardingViewProps) {
         <button
           type="submit"
           disabled={!canSubmit}
-          className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[14px] font-medium transition-opacity disabled:opacity-40"
+          className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg border py-2.5 text-[14px] font-medium transition-colors disabled:cursor-not-allowed"
           style={{
-            backgroundColor: "var(--ink-btn)",
-            color: "var(--ink-btn-text)",
+            backgroundColor: canSubmit ? "var(--ink-btn)" : "var(--raised)",
+            color: canSubmit ? "var(--ink-btn-text)" : "var(--muted)",
+            borderColor: canSubmit ? "var(--ink-btn)" : "var(--border)",
           }}
         >
           <span>{submitting ? "Hazırlanıyor..." : "Akışı Başlat"}</span>

@@ -36,6 +36,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.backend
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
     image: veris-backend:latest
     container_name: veris-backend
     restart: unless-stopped
@@ -51,6 +53,7 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-local-no-key}
       LLM_MODEL: ${LLM_MODEL:-Qwen3.5-4B-Unsloth-UD-Q4_K_XL-Text-128K}
       DISABLE_THINKING: ${DISABLE_THINKING:-1}
+      LLM_MAX_RPM: ${LLM_MAX_RPM:-0}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -59,7 +62,9 @@ services:
       NLI_MODEL: ${NLI_MODEL:-MoritzLaurer/mDeBERTa-v3-base-mnli-xnli}
       ENABLE_CLUSTERING: ${ENABLE_CLUSTERING:-1}
       ENABLE_VERIFICATION: ${ENABLE_VERIFICATION:-1}
+      MODEL_DEVICE: ${MODEL_DEVICE:-cpu}
       PIPELINE_MAX_SYNTHESIZE_PER_RUN: ${PIPELINE_MAX_SYNTHESIZE_PER_RUN:-50}
+      PIPELINE_CONCURRENCY: ${PIPELINE_CONCURRENCY:-4}
       MIN_FEED_TRUST_SCORE: ${MIN_FEED_TRUST_SCORE:-0.45}
       ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:-127.0.0.1,::1}
     extra_hosts:
@@ -84,6 +89,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.backend
+      args:
+        TORCH_INDEX_URL: ${TORCH_INDEX_URL:-https://download.pytorch.org/whl/cpu}
     image: veris-backend:latest
     container_name: veris-worker
     restart: unless-stopped
@@ -99,6 +106,7 @@ services:
       LLM_API_KEY: ${LLM_API_KEY:-local-no-key}
       LLM_MODEL: ${LLM_MODEL:-Qwen3.5-4B-Unsloth-UD-Q4_K_XL-Text-128K}
       DISABLE_THINKING: ${DISABLE_THINKING:-1}
+      LLM_MAX_RPM: ${LLM_MAX_RPM:-0}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
@@ -107,7 +115,9 @@ services:
       NLI_MODEL: ${NLI_MODEL:-MoritzLaurer/mDeBERTa-v3-base-mnli-xnli}
       ENABLE_CLUSTERING: ${ENABLE_CLUSTERING:-1}
       ENABLE_VERIFICATION: ${ENABLE_VERIFICATION:-1}
+      MODEL_DEVICE: ${MODEL_DEVICE:-cpu}
       PIPELINE_MAX_SYNTHESIZE_PER_RUN: ${PIPELINE_MAX_SYNTHESIZE_PER_RUN:-50}
+      PIPELINE_CONCURRENCY: ${PIPELINE_CONCURRENCY:-4}
       MIN_FEED_TRUST_SCORE: ${MIN_FEED_TRUST_SCORE:-0.45}
       ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:-127.0.0.1,::1}
     extra_hosts:

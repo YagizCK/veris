@@ -7,9 +7,9 @@ BLOCK_PAGE_PATTERNS ve özetsiz kaynaklarda 250 karakterlik prefetch eşitleme k
 from __future__ import annotations
 
 import calendar
-from concurrent.futures import ThreadPoolExecutor
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import feedparser
 import httpx
@@ -34,7 +34,7 @@ from pipeline.utils import (
 )
 
 
-def default_source_specs() -> List[SourceSpec]:
+def default_source_specs() -> list[SourceSpec]:
     specs = [
         SourceSpec(name=name, type="rss", url=url) for name, url in DEFAULT_RSS_FEEDS
     ]
@@ -45,32 +45,35 @@ def default_source_specs() -> List[SourceSpec]:
 
 
 def fetch_items_from_sources(
-    sources: Optional[List[SourceSpec]] = None,
-    existing_canonical_urls: Optional[Set[str]] = None,
+    sources: list[SourceSpec] | None = None,
+    existing_canonical_urls: set[str] | None = None,
     max_items_per_feed: int = MAX_ITEMS_PER_FEED,
     prefetch_empty_summaries: bool = PREFETCH_EMPTY_SUMMARIES,
-) -> Tuple[List[NewsItem], Dict[str, Any]]:
+) -> tuple[list[NewsItem], dict[str, Any]]:
     """
     Verilen kaynak listesinden (RSS/Atom ve HN Algolia API) ham içerikleri toplar.
     existing_canonical_urls içindeki haberler yinelenmeden elenir.
     """
     active_sources = sources if sources is not None else default_source_specs()
-    items: List[NewsItem] = []
-    seen_canonical: Set[str] = set(existing_canonical_urls or set())
+    items: list[NewsItem] = []
+    seen_canonical: set[str] = set(existing_canonical_urls or set())
     now_ts = time.time()
-    feed_stats: List[Dict[str, Any]] = []
-    skipped_items: List[Dict[str, Any]] = []
+    feed_stats: list[dict[str, Any]] = []
+    skipped_items: list[dict[str, Any]] = []
     next_id = 1
 
-    headers = {"User-Agent": USER_AGENT}
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, application/json;q=0.9, */*;q=0.8",
+    }
     with httpx.Client(
         timeout=HTTP_TIMEOUT_SEC, follow_redirects=True, headers=headers
     ) as http_client:
         for src in active_sources:
             t0 = time.time()
             kept, skipped = 0, 0
-            http_status: Optional[int] = None
-            error_msg: Optional[str] = None
+            http_status: int | None = None
+            error_msg: str | None = None
 
             if src.type == "rss":
                 try:
@@ -138,7 +141,7 @@ def fetch_items_from_sources(
                         )
                         next_id += 1
                         kept += 1
-                except Exception as e:
+                except (httpx.HTTPError, OSError, ValueError, KeyError) as e:
                     error_msg = str(e)
 
             elif src.type == "hn_algolia":
@@ -206,7 +209,7 @@ def fetch_items_from_sources(
                         )
                         next_id += 1
                         kept += 1
-                except Exception as e:
+                except (httpx.HTTPError, OSError, ValueError, KeyError) as e:
                     error_msg = str(e)
             else:
                 error_msg = f"unsupported_source_type:{src.type}"
@@ -254,25 +257,28 @@ def fetch_items_from_sources(
     }
 
 
-def fetch_all_items() -> Tuple[List[NewsItem], Dict[str, Any]]:
+def fetch_all_items() -> tuple[list[NewsItem], dict[str, Any]]:
     """veris_pipeline.py ile uyumlu varsayılan kaynak toplama yardımcısı."""
     return fetch_items_from_sources()
 
 
 def enrich_items_texts(
-    items: List[NewsItem], max_sources: int = 4
-) -> Tuple[List[NewsItem], List[Dict[str, Any]]]:
+    items: list[NewsItem], max_sources: int = 4
+) -> tuple[list[NewsItem], list[dict[str, Any]]]:
     """Kümedeki ilk 4 kaynağın tam metnini çeker; engelli/çöp sayfaları eler."""
-    usable_items: List[NewsItem] = []
-    scraping_logs: List[Dict[str, Any]] = []
-    headers = {"User-Agent": USER_AGENT}
+    usable_items: list[NewsItem] = []
+    scraping_logs: list[dict[str, Any]] = []
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, application/json;q=0.9, */*;q=0.8",
+    }
 
     with httpx.Client(
         timeout=HTTP_TIMEOUT_SEC, follow_redirects=True, headers=headers
     ) as http_client:
         for it in items[:max_sources]:
             t0 = time.time()
-            fetch_error: Optional[str] = None
+            fetch_error: str | None = None
             if (
                 it.fetch_status in ("prefetched_ok", "trafilatura_ok")
                 and it.full_text
@@ -316,5 +322,5 @@ def enrich_items_texts(
 
 def enrich_cluster_texts(
     cluster: EventCluster,
-) -> Tuple[List[NewsItem], List[Dict[str, Any]]]:
+) -> tuple[list[NewsItem], list[dict[str, Any]]]:
     return enrich_items_texts(cluster.items, max_sources=4)

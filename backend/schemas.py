@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -28,15 +28,15 @@ class FeedCardOut(BaseModel):
     headline: str
     latest_at: datetime
     source_count: int
-    claims: List[ClaimOut]
-    sources: List[SourceItemOut]
-    deep_dive_text: Optional[str] = None
+    claims: list[ClaimOut]
+    sources: list[SourceItemOut]
+    deep_dive_text: str | None = None
     is_liked: bool = False
     is_saved: bool = False
 
 
 class FeedResponse(BaseModel):
-    cards: List[FeedCardOut]
+    cards: list[FeedCardOut]
     focus_ratio: float
     total_unseen: int
     total_synthesized: int
@@ -69,14 +69,14 @@ InteractionAction = Literal[
 class InteractionCreateRequest(BaseModel):
     cluster_id: int
     action: InteractionAction
-    dwell_ms: Optional[int] = Field(default=None, ge=0)
+    dwell_ms: int | None = Field(default=None, ge=0)
 
 
 class InteractionResponse(BaseModel):
     id: int
     cluster_id: int
     action: str
-    dwell_ms: Optional[int]
+    dwell_ms: int | None
     weight_applied: float
     profile_updated: bool
     created_at: datetime
@@ -85,20 +85,20 @@ class InteractionResponse(BaseModel):
 class SavedResponse(BaseModel):
     query: str
     total: int
-    cards: List[FeedCardOut]
+    cards: list[FeedCardOut]
 
 
 class FeedbackReportRequest(BaseModel):
-    claim_id: Optional[int] = None
+    claim_id: int | None = None
     reason: str = Field(min_length=3, max_length=1000)
 
 
 class FeedbackReportResponse(BaseModel):
     id: int
     cluster_id: int
-    claim_id: Optional[int]
+    claim_id: int | None
     reason: str
-    trust_score_at_report: Optional[float]
+    trust_score_at_report: float | None
     created_at: datetime
 
 
@@ -107,12 +107,12 @@ class ProfileOut(BaseModel):
     onboarded: bool
     focus_profile: str
     focus_ratio: float
-    stats: Dict[str, int] = Field(default_factory=dict)
+    stats: dict[str, int] = Field(default_factory=dict)
 
 
 class ProfileUpdateRequest(BaseModel):
-    focus_profile: Optional[str] = Field(default=None, min_length=3, max_length=2000)
-    focus_ratio: Optional[float] = Field(default=None, ge=0.5, le=1.0)
+    focus_profile: str | None = Field(default=None, min_length=3, max_length=2000)
+    focus_ratio: float | None = Field(default=None, ge=0.5, le=1.0)
 
 
 class AdminSourceOut(BaseModel):
@@ -139,9 +139,9 @@ class AdminReportOut(BaseModel):
     id: int
     cluster_id: int
     headline: str
-    claim_id: Optional[int]
+    claim_id: int | None
     reason: str
-    trust_score_at_report: Optional[float]
+    trust_score_at_report: float | None
     created_at: datetime
 
 
@@ -157,25 +157,65 @@ class AdminClusterOut(BaseModel):
     latest_at: datetime
 
 
+class AdminClaimDetailOut(BaseModel):
+    id: int
+    claim_text: str
+    source_name: str
+    source_url: str
+    evidence_sentence: str
+    entailment: float
+    effective_contradiction: float
+    unverified_numbers: list[str] = Field(default_factory=list)
+    supported: bool
+
+
+class AdminSourceItemOut(BaseModel):
+    id: int
+    source_name: str
+    title: str
+    url: str
+    published_at: datetime
+    fetch_status: str | None = None
+
+
+class AdminClusterDetailResponse(BaseModel):
+    id: int
+    headline: str
+    headline_verified: bool
+    trust_score: float
+    trust_badge: str
+    support_ratio: str
+    repair_applied: bool
+    visible_in_feed: bool
+    entities: list[str] = Field(default_factory=list)
+    latest_at: datetime
+    synthesized_at: datetime | None = None
+    verification_meta: dict[str, Any] = Field(default_factory=dict)
+    claims: list[AdminClaimDetailOut] = Field(default_factory=list)
+    sources: list[AdminSourceItemOut] = Field(default_factory=list)
+
+
 class AdminOverviewResponse(BaseModel):
-    stats: Dict[str, Any]
-    pipeline_status: Dict[str, Any]
-    sources: List[AdminSourceOut]
-    reports: List[AdminReportOut]
-    recent_clusters: List[AdminClusterOut]
+    stats: dict[str, Any]
+    pipeline_status: dict[str, Any]
+    sources: list[AdminSourceOut]
+    source_health: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    latest_eval: dict[str, Any] | None = None
+    reports: list[AdminReportOut]
+    recent_clusters: list[AdminClusterOut]
 
 
 class PipelineRunRequest(BaseModel):
-    max_synthesize: Optional[int] = Field(default=None, ge=1, le=100)
+    max_synthesize: int | None = Field(default=None, ge=1, le=100)
     sync: bool = False
 
 
 class PipelineStatusResponse(BaseModel):
     status: str
-    job_id: Optional[str] = None
-    mode: Optional[str] = None
-    message: Optional[str] = None
-    started_at: Optional[str] = None
-    finished_at: Optional[str] = None
-    result: Optional[Dict[str, Any]] = None
-    error: Optional[str] = None
+    job_id: str | None = None
+    mode: str | None = None
+    message: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    result: dict[str, Any] | None = None
+    error: str | None = None

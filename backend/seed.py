@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Optional, Tuple
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -25,7 +24,7 @@ from pipeline.ranking import build_user_profile_vector
 _DEVICE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 
 
-def sanitize_device_id(raw: Optional[str]) -> Optional[str]:
+def sanitize_device_id(raw: str | None) -> str | None:
     if not raw:
         return None
     cleaned = raw.strip()
@@ -81,7 +80,7 @@ async def ensure_default_sources(session: AsyncSession) -> int:
 
 async def ensure_default_seed(
     session: AsyncSession, compute_embedding: bool = False
-) -> Tuple[UserModel, int]:
+) -> tuple[UserModel, int]:
     """Sunucu varsayılan kaynaklarını ve genel sistem kullanıcısını hazırlar."""
     created_sources = await ensure_default_sources(session)
 
@@ -121,7 +120,7 @@ async def ensure_default_seed(
 
 
 async def get_or_create_device_user(
-    session: AsyncSession, raw_device_id: Optional[str]
+    session: AsyncSession, raw_device_id: str | None
 ) -> UserModel:
     """
     `X-Device-Id` başlığına göre cihaza özel izole kullanıcı oturumu döner.

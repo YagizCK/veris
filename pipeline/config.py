@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
 
 import torch
 from dotenv import load_dotenv
@@ -20,7 +19,7 @@ else:
     load_dotenv()
 
 # Varsayılan kaynaklar
-DEFAULT_RSS_FEEDS: List[Tuple[str, str]] = [
+DEFAULT_RSS_FEEDS: list[tuple[str, str]] = [
     ("TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
     (
         "The Verge AI",
@@ -68,7 +67,7 @@ LLM_MODEL: str = os.getenv("LLM_MODEL", "Qwen3.5-4B-Unsloth-UD-Q4_K_XL-Text-128K
 DISABLE_THINKING: bool = os.getenv("DISABLE_THINKING", "1") == "1"
 
 # Etkileşim EMA ağırlıkları (hızlı geçme = 0.0 nötr!)
-INTERACTION_WEIGHTS: Dict[str, float] = {
+INTERACTION_WEIGHTS: dict[str, float] = {
     "save": 1.0,
     "open_source": 0.6,
     "like": 0.4,
@@ -106,7 +105,7 @@ TOP_K_CARDS: int = 4
 NLI_TOP_K_WINDOWS: int = 5
 
 # URL & içerik filtreleri
-TRACKING_QUERY_PREFIXES: Tuple[str, ...] = (
+TRACKING_QUERY_PREFIXES: tuple[str, ...] = (
     "utm_",
     "fbclid",
     "gclid",
@@ -116,7 +115,7 @@ TRACKING_QUERY_PREFIXES: Tuple[str, ...] = (
     "s",
 )
 
-BLOCKED_DOMAINS: Set[str] = {
+BLOCKED_DOMAINS: set[str] = {
     "twitter.com",
     "x.com",
     "t.co",
@@ -126,7 +125,7 @@ BLOCKED_DOMAINS: Set[str] = {
     "linkedin.com",
 }
 
-ROUNDUP_PATTERNS: List[str] = [
+ROUNDUP_PATTERNS: list[str] = [
     "/podcast/",
     "installer",
     "roundup",
@@ -136,7 +135,7 @@ ROUNDUP_PATTERNS: List[str] = [
     "gift guide",
 ]
 
-BLOCK_PAGE_PATTERNS: List[str] = [
+BLOCK_PAGE_PATTERNS: list[str] = [
     "javascript is not available",
     "please enable javascript",
     "enable cookies",
@@ -148,5 +147,9 @@ BLOCK_PAGE_PATTERNS: List[str] = [
     "robot or human",
 ]
 
-DEVICE: str = "cuda" if torch.cuda.is_available() else "cpu"
+_RAW_DEVICE = os.getenv("MODEL_DEVICE", "auto").strip().lower()
+if _RAW_DEVICE in ("cpu", "cuda"):
+    DEVICE: str = _RAW_DEVICE if (_RAW_DEVICE == "cpu" or torch.cuda.is_available()) else "cpu"
+else:
+    DEVICE: str = "cuda" if torch.cuda.is_available() else "cpu"
 USER_AGENT: str = "VerisEngine/1.0 (+https://localhost)"

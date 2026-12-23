@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
-from typing import Any, Dict, Optional, Set
+from typing import Annotated, Any
 
 from arq.connections import ArqRedis, RedisSettings, create_pool
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from redis.exceptions import RedisError
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import get_settings
@@ -17,7 +20,6 @@ from backend.models import (
     ClusterClaimModel,
     EventClusterModel,
     FeedbackReportModel,
-    RawItemModel,
     UserInteractionModel,
     UserModel,
 )
@@ -25,9 +27,9 @@ from backend.rate_limit import enforce_rate_limit
 from backend.schemas import (
     DeepDiveRequest,
     DeepDiveResponse,
-    FeedResponse,
     FeedbackReportRequest,
     FeedbackReportResponse,
+    FeedResponse,
     InteractionCreateRequest,
     InteractionResponse,
     PipelineRunRequest,
@@ -53,28 +55,32 @@ from pipeline.models_cache import get_embedder
 from pipeline.ranking import build_user_profile_vector, clamp_focus_ratio
 
 router = APIRouter(prefix="/api", tags=["veris"])
+logger = logging.getLogger("veris.routes")
 
-_local_pipeline_status: Dict[str, Any] = {"status": "idle"}
+DbSession = Annotated[AsyncSession, Depends(get_db)]
+
+_local_pipeline_status: dict[str, Any] = {"status": "idle"}
 
 AUTO_REFILL_COOLDOWN_KEY = "veris:pipeline:auto_refill_cooldown"
 AUTO_REFILL_COOLDOWN_SEC = 90
 
 
-async def get_redis_pool() -> Optional[ArqRedis]:
+async def get_redis_pool() -> ArqRedis | None:
     settings = get_settings()
     try:
         return await create_pool(RedisSettings.from_dsn(settings.redis_url))
-    except Exception:
+    except (RedisError, OSError, TimeoutError):
         return None
 
 
-async def get_current_user(
-    request: Request, db: AsyncSession = Depends(get_db)
-) -> UserModel:
+async def get_current_user(request: Request, db: DbSession) -> UserModel:
     device_id = request.headers.get("x-device-id") or request.cookies.get(
         "veris_device_id"
     )
     return await get_or_create_device_user(db, device_id)
+
+
+CurrentUser = Annotated[UserModel, Depends(get_current_user)]
 
 
 async def _compute_and_save_user_embedding_bg(user_id: int) -> None:
@@ -102,12 +108,12 @@ async def _compute_and_save_user_embedding_bg(user_id: int) -> None:
             emb = await asyncio.to_thread(_encode)
             user.profile_embedding = emb
             await session.commit()
-    except Exception:
-        pass
+    except (SQLAlchemyError, OSError, RuntimeError, ValueError) as e:
+        logger.warning("Arka plan profil vektörü hesaplanamadı: %s", e)
 
 
 async def run_local_bg_pipeline(
-    job_id: str, max_synthesize: Optional[int]
+    job_id: str, max_synthesize: int | None
 ) -> None:
     global _local_pipeline_status
     redis = await get_redis_pool()
@@ -125,7 +131,8 @@ async def run_local_bg_pipeline(
             "message": "Akış güncellendi.",
             "result": result,
         }
-    except Exception as e:
+    except (SQLAlchemyError, RedisError, OSError, RuntimeError, ValueError) as e:
+        logger.exception("Yerel arka plan boru hattı hata verdi")
         _local_pipeline_status = {
             "status": "failed",
             "job_id": job_id,
@@ -140,7 +147,7 @@ async def run_local_bg_pipeline(
 
 async def enqueue_or_run_pipeline(
     background_tasks: BackgroundTasks,
-    max_synthesize: Optional[int] = None,
+    max_synthesize: int | None = None,
     mode_label: str = "manual",
 ) -> PipelineStatusResponse:
     global _local_pipeline_status
@@ -213,7 +220,7 @@ async def _maybe_trigger_auto_refill(
 
 
 @router.get("/health")
-async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
+async def health_check(db: DbSession) -> dict[str, Any]:
     db_ok = False
     pgvector_ok = False
     redis_ok = False
@@ -228,7 +235,7 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
             )
         ).scalar_one_or_none()
         pgvector_ok = ext == "vector"
-    except Exception:
+    except (SQLAlchemyError, OSError):
         db_ok = False
 
     redis = await get_redis_pool()
@@ -256,12 +263,12 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> Dict[str, Any]:
 async def get_feed(
     request: Request,
     background_tasks: BackgroundTasks,
+    user: CurrentUser,
+    db: DbSession,
     limit: int = Query(default=50, ge=1, le=100),
-    focus_ratio: Optional[float] = Query(default=None, ge=0.5, le=1.0),
+    focus_ratio: float | None = Query(default=None, ge=0.5, le=1.0),
     include_seen: bool = Query(default=False),
-    exclude_ids: Optional[str] = Query(default=None),
-    user: UserModel = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    exclude_ids: str | None = Query(default=None),
 ) -> FeedResponse:
     await enforce_rate_limit(request, "feed", limit=120, window_sec=60)
     settings = get_settings()
@@ -273,7 +280,7 @@ async def get_feed(
     ):
         background_tasks.add_task(_compute_and_save_user_embedding_bg, user.id)
 
-    parsed_excludes: Set[int] = set()
+    parsed_excludes: set[int] = set()
     if exclude_ids:
         for tok in exclude_ids.split(","):
             tok = tok.strip()
@@ -314,9 +321,9 @@ async def get_feed(
 async def create_or_get_deep_dive(
     cluster_id: int,
     request: Request,
-    body: Optional[DeepDiveRequest] = None,
-    user: UserModel = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: CurrentUser,
+    db: DbSession,
+    body: DeepDiveRequest | None = None,
 ) -> DeepDiveResponse:
     await enforce_rate_limit(request, "deep_dive", limit=15, window_sec=300)
     force = body.force if body else False
@@ -324,12 +331,13 @@ async def create_or_get_deep_dive(
         deep_dive_text, cached = await generate_or_get_deep_dive(
             session=db, user=user, cluster_id=cluster_id, force=force
         )
-    except ValueError:
-        raise HTTPException(status_code=404, detail="İçerik bulunamadı.")
-    except Exception:
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail="İçerik bulunamadı.") from e
+    except Exception as e:
+        logger.warning("Derinleştirme üretilemedi (küme %s): %s", cluster_id, e)
         raise HTTPException(
             status_code=502, detail="Derinleştirme şu an oluşturulamadı."
-        )
+        ) from e
 
     return DeepDiveResponse(
         cluster_id=cluster_id,
@@ -342,8 +350,8 @@ async def create_or_get_deep_dive(
 async def post_interaction(
     body: InteractionCreateRequest,
     request: Request,
-    user: UserModel = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: CurrentUser,
+    db: DbSession,
 ) -> InteractionResponse:
     await enforce_rate_limit(request, "interactions", limit=180, window_sec=60)
     try:
@@ -354,8 +362,8 @@ async def post_interaction(
             action=body.action,
             dwell_ms=body.dwell_ms,
         )
-    except ValueError:
-        raise HTTPException(status_code=404, detail="İçerik bulunamadı.")
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail="İçerik bulunamadı.") from e
 
     return InteractionResponse(
         id=interaction.id,
@@ -371,10 +379,10 @@ async def post_interaction(
 @router.get("/saved", response_model=SavedResponse)
 async def get_saved_cards(
     request: Request,
+    user: CurrentUser,
+    db: DbSession,
     q: str = Query(default="", max_length=300),
     limit: int = Query(default=30, ge=1, le=100),
-    user: UserModel = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
 ) -> SavedResponse:
     await enforce_rate_limit(request, "saved", limit=90, window_sec=60)
     return await search_saved_cards(session=db, user=user, query=q, limit=limit)
@@ -385,8 +393,8 @@ async def report_card(
     cluster_id: int,
     body: FeedbackReportRequest,
     request: Request,
-    user: UserModel = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: CurrentUser,
+    db: DbSession,
 ) -> FeedbackReportResponse:
     await enforce_rate_limit(request, "report", limit=10, window_sec=600)
     cluster = (
@@ -460,8 +468,8 @@ async def _serialize_profile(db: AsyncSession, user: UserModel) -> ProfileOut:
 @router.get("/profile", response_model=ProfileOut)
 async def get_profile(
     request: Request,
-    user: UserModel = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: CurrentUser,
+    db: DbSession,
 ) -> ProfileOut:
     await enforce_rate_limit(request, "profile_get", limit=120, window_sec=60)
     return await _serialize_profile(db, user)
@@ -472,8 +480,8 @@ async def update_profile(
     body: ProfileUpdateRequest,
     request: Request,
     background_tasks: BackgroundTasks,
-    user: UserModel = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: CurrentUser,
+    db: DbSession,
 ) -> ProfileOut:
     await enforce_rate_limit(request, "profile_put", limit=20, window_sec=300)
     profile_text_changed = False
@@ -506,7 +514,7 @@ async def update_profile(
 async def trigger_pipeline_run(
     request: Request,
     background_tasks: BackgroundTasks,
-    body: Optional[PipelineRunRequest] = None,
+    body: PipelineRunRequest | None = None,
 ) -> PipelineStatusResponse:
     await enforce_rate_limit(request, "pipeline_run", limit=3, window_sec=300)
     max_synth = body.max_synthesize if body else None

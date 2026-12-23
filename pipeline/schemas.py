@@ -5,7 +5,7 @@ VERIS veri yapıları ve LLM çıktı şemaları (Pydantic v2).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 import numpy as np
 from pydantic import BaseModel, Field, field_validator
@@ -16,7 +16,7 @@ class SourceSpec:
     name: str
     type: str  # "rss" | "hn_algolia"
     url: str
-    source_id: Optional[int] = None
+    source_id: int | None = None
 
 
 @dataclass
@@ -28,24 +28,24 @@ class NewsItem:
     canonical_url: str
     summary_raw: str
     published_ts: float
-    source_id: Optional[int] = None
+    source_id: int | None = None
     full_text: str = ""
     fetch_status: str = "not_fetched"
     usable: bool = True
-    entities: Set[str] = field(default_factory=set)
-    embedding: Optional[np.ndarray] = None
+    entities: set[str] = field(default_factory=set)
+    embedding: np.ndarray | None = None
 
 
 @dataclass
 class EventCluster:
     cluster_id: int
-    items: List[NewsItem]
+    items: list[NewsItem]
     centroid: np.ndarray
-    entities: Set[str]
+    entities: set[str]
     latest_ts: float
     relevance_score: float = 0.0
     final_rank_score: float = 0.0
-    rank_debug: Dict[str, Any] = field(default_factory=dict)
+    rank_debug: dict[str, Any] = field(default_factory=dict)
 
 
 class ClaimItem(BaseModel):
@@ -63,7 +63,7 @@ class FactSynthesis(BaseModel):
     headline: str = Field(
         description="Gürültüsüz, kaynakla birebir uyumlu net Türkçe başlık."
     )
-    claims: List[ClaimItem] = Field(min_length=1, max_length=4)
+    claims: list[ClaimItem] = Field(min_length=1, max_length=4)
 
     @field_validator("claims", mode="before")
     @classmethod
@@ -77,7 +77,7 @@ class RepairSynthesis(BaseModel):
     """Başarısız başlık veya iddialar için 1 tekrar haklı düzeltme şeması."""
 
     headline: str
-    claims: List[ClaimItem] = Field(min_length=1, max_length=4)
+    claims: list[ClaimItem] = Field(min_length=1, max_length=4)
 
     @field_validator("claims", mode="before")
     @classmethod
@@ -93,11 +93,11 @@ class DeepDiveSynthesis(BaseModel):
     technical_context: str = Field(
         description="Kaynak metinlere dayanan teknik bağlam ve arka plan (2-4 cümle)."
     )
-    confirmed_details: List[str] = Field(
+    confirmed_details: list[str] = Field(
         default_factory=list,
         description="Kaynak metinlerde geçen ek somut teknik detaylar (en fazla 4 madde).",
     )
-    open_questions: List[str] = Field(
+    open_questions: list[str] = Field(
         default_factory=list,
         description="Kaynaklarda henüz netleşmemiş veya belirtilmemiş noktalar (en fazla 3 madde).",
     )

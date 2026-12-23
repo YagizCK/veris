@@ -8,7 +8,6 @@ interface TopBarProps {
   onFocusRatioChange: (value: number) => void;
   isDark: boolean;
   onToggleTheme: () => void;
-  cardCounter?: string;
 }
 
 export function TopBar({
@@ -26,7 +25,7 @@ export function TopBar({
         borderColor: "var(--border)",
       }}
     >
-      <div className="mx-auto flex h-full max-w-[640px] items-center justify-between gap-3 px-4">
+      <div className="mx-auto flex h-full max-w-[580px] items-center justify-between gap-3 px-4">
         {/* Logo */}
         <div className="flex shrink-0 items-center gap-2">
           <svg
@@ -97,14 +96,12 @@ export function TopBar({
           type="button"
           onClick={onToggleTheme}
           aria-label={isDark ? "Açık temaya geç" : "Koyu temaya geç"}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border transition-colors hover:opacity-80"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--raised)]"
           style={{
-            borderColor: "var(--border)",
-            backgroundColor: "var(--ground)",
             color: "var(--text)",
           }}
         >
-          {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          {isDark ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
         </button>
       </div>
     </header>

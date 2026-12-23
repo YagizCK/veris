@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.api.admin import admin_router
 from backend.api.routes import router as api_router
@@ -32,7 +33,7 @@ async def lifespan(app: FastAPI):
                 "VERIS API başlatıldı (yeni eklenen varsayılan kaynak: %s).",
                 created_sources,
             )
-    except Exception as e:
+    except (SQLAlchemyError, OSError) as e:
         logger.warning("Başlangıç seed kontrolü atlandı (DB hazır olmayabilir): %s", e)
     yield
 
